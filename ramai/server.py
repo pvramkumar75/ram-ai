@@ -277,7 +277,7 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
     async def schedule_add(body: dict = Body(...)):
         try:
             spec = {"kind": body.get("kind", "daily"), "time": body.get("time", "09:00")}
-            for k in ("date", "days", "day_of_month", "every_minutes"):
+            for k in ("date", "days", "day_of_month", "every_minutes", "until"):
                 if body.get(k) not in (None, "", []):
                     spec[k] = body[k]
             if spec["kind"] == "interval":

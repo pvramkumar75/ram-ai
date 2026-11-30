@@ -43,6 +43,19 @@ def next_run(spec: dict, after: dt.datetime) -> dt.datetime | None:
             return start
         n = int((after - start).total_seconds() // (mins * 60)) + 1
         return start + dt.timedelta(minutes=mins * n)
+    if kind == "hourly":      # every hour from `time` to `until`, every day: 10:00, 11:00, ... 18:00 - never at night
+        h, m = _hm(spec.get("time"))
+        last_h, last_m = _hm(spec.get("until") or "18:00")
+        first = after.replace(hour=h, minute=m, second=0, microsecond=0)
+        for d in range(3):
+            start = first + dt.timedelta(days=d)
+            end = start.replace(hour=last_h, minute=last_m)
+            t = start
+            while t <= end:
+                if t > after:
+                    return t
+                t += dt.timedelta(hours=1)
+        return None
     h, m = _hm(spec.get("time"))
     day = after.replace(hour=h, minute=m, second=0, microsecond=0)
     for i in range(0, 400):
@@ -71,6 +84,8 @@ def describe(spec: dict) -> str:
         return f"once on {spec.get('date')} at {t}"
     if k == "daily":
         return f"every day at {t}"
+    if k == "hourly":
+        return f"every hour from {t} to {spec.get('until', '18:00')}, every day"
     if k == "weekdays":
         return f"every weekday (Mon-Fri) at {t}"
     if k == "weekly":
@@ -133,8 +148,11 @@ class Scheduler:
         self.app.db.exec("UPDATE schedules SET enabled=?, next_run=COALESCE(?, next_run) WHERE id=?", (1 if on else 0, nr.timestamp() if nr else None, sid))
 
     def delete(self, sid: str) -> None:
+        old = self.get(sid) or {}
         self.app.db.exec("DELETE FROM schedules WHERE id=?", (sid,))
-        self.app.db.audit(None, self.app.device_name, "schedule_deleted", None, {"id": sid})
+        self.app.db.audit(None, self.app.device_name, "schedule_deleted", None,     # enough to put it back
+                          {"id": sid, "title": old.get("title"), "spec": old.get("spec"), "allowed": old.get("allowed"),
+                           "instruction": (old.get("instruction") or "")[:2500]})
 
     # ---------------- running
     def run_now(self, sid: str, reason: str = "manual") -> str:

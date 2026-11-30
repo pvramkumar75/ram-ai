@@ -13,6 +13,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from . import view
 from .takeover import INPUT_TOOLS as TAKEOVER_TOOLS, RECHECK as TAKEOVER_RECHECK
 from .core import redact
 import re
@@ -68,7 +69,7 @@ from .tools.base import Args, Registry, Tool
 MAX_TOOL_OUTPUT = 45000  # mail lists / batch reads are large; the model's context is big enough
 APPROVAL_TIMEOUT = 600
 # actions that always ask, even when the user approved the whole task
-NEVER_AUTO = {"pair_device"}
+NEVER_AUTO = {"pair_device", "schedule_delete"}   # removing the user's automations is always asked, even when pre-approved
 # tools that move the mouse/keyboard or read the live screen: only ONE task may use the screen at a time
 SCREEN_TOOLS = {"focus_window", "launch_app", "ui_elements", "ui_click", "ui_type", "click_text", "read_screen_text", "copy_window_text",
                 "ask_chatgpt", "open_url"}
@@ -333,6 +334,8 @@ class Executor:
             busy = await self._screen(ctx, tool, name)
             if busy:
                 return json.dumps({"ok": False, "error": busy}), False
+            if self._needs_screen(tool, name):
+                view.unpark_mouse()      # a pointer resting in a corner would trip the fail-safe at the first click
             # a one-time approval for each computer-control session (visual clicks cannot be classified semantically)
             if tool.control and not ctx.control_approved and ctx.approve_all:
                 ctx.control_approved = True
@@ -507,7 +510,8 @@ APP PLAYBOOK (fast, reliable — use these instead of screenshots/clicking):
   open_url is for a specific page (a search results URL, a document link) or when the user asks for the website.
 - WhatsApp: whatsapp_send_message(contact=<name as said>, text) does EVERYTHING in one call. Do not call whatsapp_open/find first.
 - Relaying a price/rate line from a chat ('copper rate', 'run the copper skill'): one whatsapp_send_extract call does it all
-  (take source chat, marker, line and destination from the saved schedule or skill; schedule_list shows them). Never read and scroll by hand for this.
+  (take source chat, marker, line, destination and time_format from the saved schedule or skill; schedule_list shows them). Never read and scroll by hand for this.
+  If the user wants a different second line such as "Received 18:03, 27 Nov", use time_format="received" - do not rebuild the routine by hand.
   WhatsApp messages can be very long (~65,000 characters): ALWAYS send one message, never split an article into parts.
   WhatsApp text: plain text; for lists write "1." "2." normally (the tool pastes, so WhatsApp will not double-number). If it fails,
   report the error - never press Enter or click Send in WhatsApp yourself (those are sends and need approval anyway).

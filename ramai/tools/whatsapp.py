@@ -14,6 +14,7 @@ import difflib
 import hashlib
 import re
 import time
+from typing import Literal
 
 from pydantic import Field, field_validator
 
@@ -302,6 +303,25 @@ STAMP = re.compile(r"\d{1,2}\s?[-/.]\s?\d{1,2}\s?[-/.]\s?\d{2,4}\s+\d{1,2}\s?:\s
 
 
 DATE_ONLY = re.compile(r"\d{1,2}\s?[-/.]\s?\d{1,2}\s?[-/.]\s?\d{2,4}")
+FILTER_CHIP = re.compile(r"^(all|unread( \d+)?|favou?rites( \d+)?|groups( \d+)?)$")
+CLOCK = re.compile(r"(\d{1,2})\s?[:.]\s?(\d{2})\s*([ap])\.?\s?m", re.I)
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def clock24(t: str) -> str | None:
+    """'6:03 pm' -> '18:03'. Without am/pm the time is ambiguous: None."""
+    m = CLOCK.search(t or "")
+    if not m or not (1 <= int(m.group(1)) <= 12 and int(m.group(2)) < 60):
+        return None
+    return f"{int(m.group(1)) % 12 + (12 if m.group(3).lower() == 'p' else 0):02d}:{m.group(2)}"
+
+
+def day_month(text: str) -> str | None:
+    """'30-11-26 ...' / '30/11/2026' (day first) -> '30 Nov'."""
+    m = re.search(r"(\d{1,2})\s?[-/.]\s?(\d{1,2})\s?[-/.]\s?\d{2,4}", text or "")
+    if not m or not (1 <= int(m.group(1)) <= 31 and 1 <= int(m.group(2)) <= 12):
+        return None
+    return f"{int(m.group(1))} {MONTHS[int(m.group(2)) - 1]}"
 
 
 def reread_stamp(shot, ln) -> str | None:
@@ -345,6 +365,44 @@ def complete_stamp(found: dict, lines, shot, marker: str) -> dict:
     return found
 
 
+def same_bubble(shot, x: int, y1: int, y2: int) -> bool:
+    """Is the strip at screen column x from y1 down to y2 one unbroken message bubble? A gap of chat wallpaper (a different
+    shade) means a bubble ended in between."""
+    if not shot:
+        return True
+    img, rc = shot
+    cx, a, b = x - rc[0], max(0, y1 - rc[1] + 4), min(img.height - 1, y2 - rc[1])
+    if not 0 <= cx < img.width or a >= img.height:
+        return False
+    px = img.load()
+    base = px[cx, a]
+    return all(sum(abs(p - q) for p, q in zip(px[cx, y], base)) <= 14 for y in range(a, b, 2))
+
+
+def arrival_time(lines, shot, line: str, anchor: int | None, bottom: int) -> tuple[str, str | None, int | None]:
+    """The time WhatsApp prints at the bottom of the bubble that holds `line` ('Copper 12275 (+10)').
+    Returns (status, 'HH:MM' or None, anchor column). status: 'found'; 'open' = the bubble continues below the visible
+    area; 'lost' = it ended without a readable time (never take the next message's time instead)."""
+    ordered = sorted(lines, key=lambda q: q.y)
+    want = _squash(line)
+    mine = [q for q in ordered if _squash(q.text).startswith(want)]
+    if mine:
+        start, anchor = mine[-1].y, mine[-1].x - 7
+    elif anchor is not None and ordered:
+        start = ordered[0].y          # the line itself has scrolled off the top; follow the same bubble downwards
+    else:
+        return "lost", None, anchor
+    for q in ordered:
+        t = q.text.strip()
+        if q.y <= start or not (TIME_ONLY.match(t) or TIME_TAIL.search(t)) or DATE_ONLY.search(t):
+            continue
+        value = clock24(t)
+        if value and same_bubble(shot, anchor, start, q.y):
+            return "found", value, anchor
+        return "lost", None, anchor
+    return ("open" if same_bubble(shot, anchor, start, bottom) else "lost"), None, anchor
+
+
 def truncated(name: str) -> bool:
     return (name or "").rstrip().endswith(("...", "…"))
 
@@ -356,18 +414,22 @@ def _squash(s: str) -> str:
 def extract_block(messages: list[dict], marker: str, line_start: str) -> dict:
     """In the NEWEST price list (the last line containing `marker`): the line starting with `line_start`
     ('Copper 11918 (-29)') and the list's timestamp. Never falls back to an older list."""
-    lines = [x.strip() for m in messages if m.get("from") != "system" for x in (m.get("text") or "").split("\n") if x.strip()]
+    msgs = [m for m in messages if m.get("from") != "system"]
+    pairs = [(i, x.strip()) for i, m in enumerate(msgs) for x in (m.get("text") or "").split("\n") if x.strip()]
+    lines = [x for _, x in pairs]
     mk = _squash(marker)
     at = next((i for i in range(len(lines) - 1, -1, -1) if mk in _squash(lines[i])), None)
     if at is None:
         return {"found": False, "seen_marker": False, "reason": f"no message containing '{marker}' is visible"}
     pat = re.compile(rf"^\W*{re.escape(line_start)}\b\s*[:\-]?\s*(\d[\d.,]*)\s*\(\s*([+\-−–]?\s?\d[\d.,]*)\s*\)", re.I)
-    val = next((m for m in (pat.match(x) for x in lines[at + 1: at + 15]) if m), None)
+    hit = next(((j, m) for j, m in ((j, pat.match(lines[j])) for j in range(at + 1, min(at + 15, len(lines)))) if m), None)
+    val = hit[1] if hit else None
     if not val:
         return {"found": False, "seen_marker": True, "reason": f"the newest '{marker}' message has no readable '{line_start}' line"}
     stamp = next((m.group(0) for m in (STAMP.search(x) for x in reversed(lines[max(0, at - 6): at + 1])) if m), None)
     change = val.group(2).replace(" ", "").replace("−", "-").replace("–", "-")
-    return {"found": True, "seen_marker": True, "line": f"{line_start} {val.group(1)} ({change})", "stamp": stamp}
+    day = next((d for d in (day_month(x) for x in reversed(lines[max(0, at - 6): at + 1])) if d), None)
+    return {"found": True, "seen_marker": True, "line": f"{line_start} {val.group(1)} ({change})", "stamp": stamp, "day": day}
 
 
 # ================================================================== desktop backend (OCR + keyboard)
@@ -411,8 +473,18 @@ class Desktop:
     def fg_guard(self):
         if not self.h or not uia.user32.IsWindow(self.h):
             raise PolicyError("WhatsApp window not found")
+        from .. import view
+
+        view.unpark_mouse()
         if uia.user32.GetForegroundWindow() != self.h:
             uia.focus_window(self.h)
+            if not uia.wait_for(lambda: uia.user32.GetForegroundWindow() == self.h, 1.5, 0.05):
+                moved = view.free_foreground(self.h)
+                dock = getattr(self.app, "dock", None)
+                if moved and dock and moved not in dock.minimized:
+                    dock.minimized.append(moved)
+                if moved:
+                    uia.focus_window(self.h)
             if not uia.wait_for(lambda: uia.user32.GetForegroundWindow() == self.h, 1.5, 0.05):
                 raise PolicyError("WhatsApp could not be brought to the front (another window has focus). Nothing typed. "
                                   "Please don't use the keyboard/mouse while RAM AI works in WhatsApp, then retry.")
@@ -542,7 +614,31 @@ class Desktop:
                 return
             before = now
 
-    def extract(self, source: str, marker: str, line_start: str, ctx) -> dict:
+    def bubble_bottom(self) -> int:
+        L, T, r, b, split = self.geom()
+        return b - 100
+
+    def received_time(self, line: str, ctx) -> str | None:
+        """Scroll down along the bubble holding `line` until its time (bottom right) is on screen; two readings must agree."""
+        anchor = None
+        for _ in range(25):
+            if ctx.stopped():
+                raise PolicyError("Stopped by user")
+            lines, shot = self.conversation_shot()
+            status, value, anchor = arrival_time(lines, shot, line, anchor, self.bubble_bottom())
+            if status == "found":
+                lines2, shot2 = self.conversation_shot(scale=2.2)
+                s2, v2, _a = arrival_time(lines2, shot2, line, anchor, self.bubble_bottom())
+                return value if v2 in (None, value) else None
+            if status == "lost":
+                lines2, shot2 = self.conversation_shot(scale=2.2)
+                status, value, anchor = arrival_time(lines2, shot2, line, anchor, self.bubble_bottom())
+                if status != "open":
+                    return value
+            self.wheel(-1)
+        return None
+
+    def extract(self, source: str, marker: str, line_start: str, ctx, need: str = "stamp") -> dict:
         """Open `source`, go to the newest message, and read the newest `marker` list - scrolling up only as far as needed.
         The value is accepted only when two separate readings agree, and an OLDER list is never accepted in place of the
         newest one that was seen."""
@@ -555,16 +651,26 @@ class Desktop:
                 raise PolicyError("Stopped by user")
             lines, shot = self.conversation_shot()
             found = extract_block(classify_messages(lines, shot, 200), marker, line_start)
-            found = complete_stamp(found, lines, shot, marker)
+            if need == "stamp":
+                found = complete_stamp(found, lines, shot, marker)
             if found["found"]:
                 if newest and found["line"] != newest:
                     found = {"found": False, "reason": f"the timestamp of the newest list ('{newest}') could not be read"}
                     break
                 newest = found["line"]
                 lines2, shot2 = self.conversation_shot(scale=2.2)
-                again = complete_stamp(extract_block(classify_messages(lines2, shot2, 200), marker, line_start), lines2, shot2, marker)
-                if again.get("line") == found["line"] and found.get("stamp") and again.get("stamp") in (None, found["stamp"]):
-                    return {**found, "chat": title}
+                again = extract_block(classify_messages(lines2, shot2, 200), marker, line_start)
+                if need == "stamp":
+                    again = complete_stamp(again, lines2, shot2, marker)
+                wanted = "stamp" if need == "stamp" else "day"
+                if again.get("line") == found["line"] and found.get(wanted) and again.get(wanted) in (None, found[wanted]):
+                    if need == "stamp":
+                        return {**found, "chat": title}
+                    received = self.received_time(found["line"], ctx)
+                    if received:
+                        return {**found, "received": received, "chat": title}
+                    found = {"found": False, "reason": f"the received time of '{found['line']}' could not be read"}
+                    break
                 cut_off += 1
                 if cut_off > 4:
                     found = {"found": False, "reason": f"could not read '{newest}' and its timestamp the same way twice"}
@@ -623,7 +729,9 @@ class Desktop:
         if not heads:
             return []
         hx = heads[0].x  # column of the 'Chats' title and section headings
-        filt = [x for x in lines if _norm(x.text).startswith(("unread", "favourites", "all"))]
+        # ONLY the filter chips under the search box. A message preview such as "All set, ..." or "Unread ..." further down
+        # must never be mistaken for one: that would throw away every result above it (including the chat being searched).
+        filt = [x for x in lines if FILTER_CHIP.match(_norm(x.text)) and heads[0].y < x.y < heads[0].y + 230]
         start_y = (max(x.y for x in filt) + 25) if filt else heads[0].y + 120
         section_heads = sorted([x for x in lines if abs(x.x - hx) < 18 and x.y > start_y - 30], key=lambda x: x.y)
         title_col = [x for x in lines if hx + 45 < x.x < hx + 140 and x.y > start_y]
@@ -1156,6 +1264,21 @@ class ExtractArgs(Args):
     line_start: str = Field(min_length=2, max_length=40, description="First word of the wanted line, e.g. 'Copper'")
     contact: str = Field(max_length=120, description="Chat to send the line and its timestamp to")
     include_time: bool = True
+    time_format: Literal["list_stamp", "received"] = Field(
+        "list_stamp", description="Second line: 'list_stamp' = the timestamp printed inside the list; 'received' = 'Received HH:MM, DD Mon' (when WhatsApp received it)")
+
+
+def compose_relay(info: dict, include_time: bool, time_format: str) -> str:
+    """The exact text to send; refuses rather than guessing a missing time."""
+    if not include_time:
+        return info["line"]
+    if time_format == "received":
+        if not info.get("received") or not info.get("day"):
+            raise PolicyError(f"Nothing sent: the received time of '{info['line']}' could not be read.")
+        return f"{info['line']}\nReceived {info['received']}, {info['day']}"
+    if not info.get("stamp"):
+        raise PolicyError(f"Nothing sent: the timestamp of '{info['line']}' could not be read.")
+    return f"{info['line']}\n{info['stamp']}"
 
 
 async def extract_preview(a: ExtractArgs, ctx):
@@ -1163,12 +1286,11 @@ async def extract_preview(a: ExtractArgs, ctx):
     if wa.backend() != "desktop":
         raise PolicyError("This routine needs the WhatsApp desktop app")
     async with wa.lock:
-        info = await asyncio.to_thread(wa.healed, lambda: wa.desktop.extract(a.source, a.marker, a.line_start, ctx), ctx)
+        need = "received" if a.include_time and a.time_format == "received" else "stamp"
+        info = await asyncio.to_thread(wa.healed, lambda: wa.desktop.extract(a.source, a.marker, a.line_start, ctx, need), ctx)
     if not info.get("found"):
         raise PolicyError(f"Nothing sent: {info.get('reason')} in '{info.get('chat', a.source)}'.")
-    if a.include_time and not info.get("stamp"):
-        raise PolicyError(f"Nothing sent: the timestamp of '{info['line']}' could not be read.")
-    text = info["line"] + (("\n" + info["stamp"]) if a.include_time else "")
+    text = compose_relay(info, a.include_time, a.time_format)
     msg = MsgArgs(contact=a.contact, text=text)
     await t_prepare(msg, ctx)
     ctx.scratch["extract"] = msg

@@ -13,7 +13,8 @@ from .base import Args, Registry, Tool
 class CreateArgs(Args):
     title: str = Field(max_length=80, description="Short name, e.g. 'Daily price update to my manager'")
     instruction: str = Field(min_length=10, max_length=4000, description="Complete, self-contained instruction to run each time")
-    kind: Literal["once", "daily", "weekdays", "weekly", "monthly", "interval"]
+    kind: Literal["once", "daily", "weekdays", "weekly", "monthly", "interval", "hourly"]
+    until: str | None = Field(None, pattern=r"^\d{1,2}:\d{2}$", description="For kind=hourly: last run of the day, HH:MM ('time' is the first)")
     time: str = Field("09:00", pattern=r"^\d{1,2}:\d{2}$", description="Local time HH:MM (24h)")
     date: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$", description="For kind=once: YYYY-MM-DD")
     days: list[Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]] = Field(default_factory=list, description="For kind=weekly")
@@ -43,6 +44,8 @@ def _spec(a: CreateArgs) -> dict:
         spec["days"] = a.days
     if a.kind == "monthly":
         spec["day_of_month"] = a.day_of_month or 1
+    if a.kind == "hourly":
+        spec["until"] = a.until or "18:00"
     if a.kind == "interval":
         spec["every_minutes"] = a.every_minutes or 60
         spec["start"] = dt.datetime.now().replace(second=0, microsecond=0).isoformat()
@@ -76,6 +79,13 @@ def t_list(a, ctx):
                           | {"instruction": s["instruction"][:300]} for s in ctx.app.scheduler.list()]}
 
 
+async def delete_preview(a: IdArgs, ctx):
+    s = ctx.app.scheduler.get(a.id)
+    if not s:
+        raise PolicyError("No schedule with that id (use schedule_list)")
+    return {"text": f"DELETE SCHEDULE: {s['title']}\nWhen: {s['when']}\n--- instruction it runs ---\n{s['instruction'][:900]}", "digest": None}
+
+
 def t_delete(a: IdArgs, ctx):
     if not ctx.app.scheduler.get(a.id):
         raise PolicyError("No schedule with that id (use schedule_list)")
@@ -84,7 +94,12 @@ def t_delete(a: IdArgs, ctx):
 
 
 def register(reg: Registry) -> None:
-    reg.register(Tool("schedule_create", "Schedule a task to run later or repeatedly (once/daily/weekdays/weekly/monthly/interval). The user approves it once, including who it may send to.",
+    reg.register(Tool("schedule_create", "Schedule a task to run later or repeatedly (once/daily/weekdays/weekly/monthly/interval/hourly). "
+                      "'Every hour between 10 and 18' = kind=hourly, time=10:00, until=18:00 (never interval plus a time check). "
+                      "A job that is one tool call must be written as a single line 'RUN TOOL <tool> {json arguments}': it then runs "
+                      "without the AI. When changing a schedule keep that line and change only its arguments; create the new one first. "
+                      "The user approves it once, including who it may send to.",
                       CreateArgs, t_create, Risk.HIGH, 20, preview=_preview, reversible=True))
     reg.register(Tool("schedule_list", "List scheduled tasks with next run time and last result.", NoArgs, t_list, Risk.READ, 10))
-    reg.register(Tool("schedule_delete", "Delete a scheduled task by id.", IdArgs, t_delete, Risk.LOW, 10))
+    reg.register(Tool("schedule_delete", "Delete a scheduled task by id. Always asks the user. Delete only what the user asked to remove.",
+                      IdArgs, t_delete, Risk.HIGH, 10, preview=delete_preview, reversible=False))

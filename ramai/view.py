@@ -85,6 +85,41 @@ def clear_view(target: int, keep: set | None = None) -> list[int]:
     return done
 
 
+class _LastInput(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+
+def idle_seconds() -> float:
+    """How long since the last keyboard or mouse input."""
+    i = _LastInput(ctypes.sizeof(_LastInput), 0)
+    if not u32.GetLastInputInfo(ctypes.byref(i)):
+        return 0.0
+    return ((ctypes.windll.kernel32.GetTickCount() - i.dwTime) & 0xFFFFFFFF) / 1000
+
+
+def unpark_mouse(min_idle: float = 2.0) -> bool:
+    """A pointer left resting in a screen corner trips the automation fail-safe and stops every task. If nobody has touched
+    the PC for a moment, move it to the middle. (Throwing the mouse into a corner while a task runs still stops it.)"""
+    p = wintypes.POINT()
+    if not u32.GetCursorPos(ctypes.byref(p)):
+        return False
+    w, h = u32.GetSystemMetrics(0), u32.GetSystemMetrics(1)
+    if not ((p.x <= 1 or p.x >= w - 2) and (p.y <= 1 or p.y >= h - 2)) or idle_seconds() < min_idle:
+        return False
+    u32.SetCursorPos(w // 2, h // 2)
+    return True
+
+
+def free_foreground(target: int, min_idle: float = 3.0) -> int | None:
+    """Another window is holding the keyboard and will not give it up: minimise it, but only if the user is not using the
+    PC right now. Returns the window that was moved."""
+    fg = u32.GetForegroundWindow()
+    if not fg or fg == target or _class(fg) in SHELL_CLASSES or idle_seconds() < min_idle:
+        return None
+    u32.ShowWindow(fg, 6)  # SW_MINIMIZE (also activates the next window)
+    return fg
+
+
 def restore(windows) -> None:
     for h in list(windows):
         try:
