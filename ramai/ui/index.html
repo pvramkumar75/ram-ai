@@ -4,35 +4,42 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>RAM AI</title>
-<link rel="stylesheet" href="style.css?v=14">
+<meta name="description" content="RAM AI, a desktop agent that works in your Windows apps and asks before it sends, deletes or overwrites.">
+<script>try { var t = localStorage.getItem("ramai-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}</script>
+<link rel="stylesheet" href="style.css?v=17">
 </head>
 <body>
 <header>
   <div class="brand"><span class="logo">◆</span> RAM AI <span id="ver" class="ver" title="RAM AI version (update: ramai update)"></span></div>
+  <span class="hd" title="Which computer the agent works on"><svg class="i" aria-hidden="true"><use href="icons.svg#monitor"/></svg></span>
   <select id="device" title="Which computer the agent works on"></select>
   <span id="devstate" class="pill">…</span>
+  <span class="hd" title="AI model"><svg class="i" aria-hidden="true"><use href="icons.svg#sparkles"/></svg></span>
   <select id="llm" title="Switch the AI model"></select>
   <span class="spacer"></span>
-  <button id="takectl" class="ghost" title="Pause the agent so you can fix something on the screen yourself (Ctrl+Alt+P). It continues when you press Resume.">🖐 Take control</button>
-  <button id="stop" class="danger" title="Emergency stop (Ctrl+Alt+Q)">■ Stop</button>
+  <span class="hd" title="Light or dark colours"><svg class="i" aria-hidden="true"><use href="icons.svg#sun-moon"/></svg></span>
+  <select id="theme" title="Light or dark colours" aria-label="Colour mode"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select>
+  <button id="takectl" class="ghost" title="Pause the agent so you can fix something on the screen yourself (Ctrl+Alt+P). It continues when you press Resume."><svg class="i" aria-hidden="true"><use href="icons.svg#hand"/></svg>Take control</button>
+  <button id="stop" class="danger" title="Emergency stop (Ctrl+Alt+Q)"><svg class="i" aria-hidden="true"><use href="icons.svg#octagon-x"/></svg>Stop</button>
   <nav>
-    <button id="tab-main" class="tab active">Agent</button>
-    <button id="tab-sched" class="tab">Schedules</button>
-    <button id="tab-hist" class="tab">History</button>
-    <button id="tab-set" class="tab">Settings</button>
+    <button id="tab-main" class="tab active"><svg class="i" aria-hidden="true"><use href="icons.svg#bot"/></svg>Agent</button>
+    <button id="tab-sched" class="tab"><svg class="i" aria-hidden="true"><use href="icons.svg#calendar-clock"/></svg>Schedules</button>
+    <button id="tab-hist" class="tab"><svg class="i" aria-hidden="true"><use href="icons.svg#history"/></svg>History</button>
+    <button id="tab-set" class="tab"><svg class="i" aria-hidden="true"><use href="icons.svg#settings"/></svg>Settings</button>
   </nav>
 </header>
-<div id="update-bar" class="hidden"><span id="update-text"></span><button id="update-now">Update now</button><button id="update-later" class="ghost">Later</button></div>
+<div id="update-bar" class="hidden"><svg class="i" aria-hidden="true"><use href="icons.svg#download"/></svg><span id="update-text"></span><button id="update-now"><svg class="i" aria-hidden="true"><use href="icons.svg#download"/></svg>Update now</button><button id="update-later" class="ghost">Later</button></div>
 
 <main id="view-main" class="split">
   <!-- LEFT: what the agent is doing on the computer -->
   <section id="screen-pane">
     <div class="pane-bar">
+      <svg class="i" aria-hidden="true"><use href="icons.svg#eye"/></svg>
       <span id="live-dot" class="dot idle"></span>
       <span id="live-status">Idle</span>
-      <span id="win-chip" class="chip" title="Window in front">—</span>
+      <span id="win-chip" class="chip" title="Window in front">None</span>
       <span class="spacer"></span>
-      <select id="view-mode" title="What to show"><option value="agent" selected>Agent's window</option><option value="screen">Full screen</option></select>
+      <select id="view-mode" title="What to show"><option value="agent" selected>Agent’s window</option><option value="screen">Full screen</option></select>
       <label class="tog"><input type="checkbox" id="live-on" checked> Live</label>
       <select id="fps" title="Refresh speed"><option value="400">Fast</option><option value="900" selected>Normal</option><option value="2500">Battery saver</option></select>
     </div>
@@ -54,22 +61,22 @@
       <div id="empty-hint" class="hint">
         <div class="hint-logo">◆</div>
         <div class="hint-title">What should I do on this PC?</div>
-        <div class="hint-sub">I work in your apps — Outlook, WhatsApp, Excel, files — and show every step. Anything that sends, deletes or overwrites waits for your OK.</div>
-        <div class="hint-row" data-q="Check all mails received today and give me a summary of each body with sender and receiver names">📬 Summarise today's mail</div>
-        <div class="hint-row" data-q="Send a WhatsApp message to Ravi: The meeting is moved to 11 AM">💬 WhatsApp a colleague a quick message</div>
-        <div class="hint-row" data-q="Find the latest email about price quotations and summarise it">📧 Summarise the latest quotation email</div>
-        <div class="hint-row" data-q="List the files on my Desktop. Authorization granted.">🗂️ List the files on my Desktop</div>
+        <div class="hint-sub">I work in your apps (Outlook, WhatsApp, Excel, files) and show every step. Anything that sends, deletes or overwrites waits for your OK.</div>
+        <div class="hint-row" data-q="Check all mails received today and give me a summary of each body with sender and receiver names"><svg class="i" aria-hidden="true"><use href="icons.svg#mail"/></svg>Summarise today’s mail</div>
+        <div class="hint-row" data-q="Send a WhatsApp message to Ravi: The meeting is moved to 11 AM"><svg class="i" aria-hidden="true"><use href="icons.svg#message-circle"/></svg>WhatsApp a colleague a quick message</div>
+        <div class="hint-row" data-q="Find the latest email about price quotations and summarise it"><svg class="i" aria-hidden="true"><use href="icons.svg#file-text"/></svg>Summarise the latest quotation email</div>
+        <div class="hint-row" data-q="List the files on my Desktop. Authorization granted."><svg class="i" aria-hidden="true"><use href="icons.svg#folder-open"/></svg>List the files on my Desktop</div>
       </div>
     </div>
-    <div id="tkbar" class="tkbar" hidden><span class="tki">🖐</span><span id="tkmsg"></span><span class="spacer"></span><button id="tkresume">Resume now</button></div>
+    <div id="tkbar" class="tkbar" hidden><span class="tki"><svg class="i" aria-hidden="true"><use href="icons.svg#hand"/></svg></span><span id="tkmsg"></span><span class="spacer"></span><button id="tkresume">Resume now</button></div>
     <form id="form">
       <textarea id="instr" rows="2" placeholder="Ask RAM AI to do something…  (Enter to send, Shift+Enter for a new line)"></textarea>
       <div class="form-row">
-        <label class="tog" title="Every approval needed during THIS task is granted automatically (logged in History). The Stop button still works."><input type="checkbox" id="preapp"> Pre-approve</label>
+        <label class="tog" title="Every approval needed during THIS task is granted automatically (logged in History). The Stop button still works."><input type="checkbox" id="preapp"> <svg class="i" aria-hidden="true"><use href="icons.svg#shield-check"/></svg>Pre-approve</label>
         <span class="muted small">Say “authorization granted” to lift folder limits for a task</span>
         <span class="spacer"></span>
-        <button type="button" id="mic" title="HOLD to speak your task (or hold Ctrl+M); let go to send">🎤</button>
-        <button type="submit" id="send">Send ↵</button>
+        <button type="button" id="mic" title="HOLD to speak your task (or hold Ctrl+M); let go to send" aria-label="Hold to speak"><svg class="i" aria-hidden="true"><use href="icons.svg#mic"/></svg></button>
+        <button type="submit" id="send"><svg class="i" aria-hidden="true"><use href="icons.svg#send-horizontal"/></svg>Send</button>
       </div>
     </form>
   </section>
@@ -78,11 +85,11 @@
 <main id="view-sched" class="hidden"><div class="col wide">
   <section class="sched-new">
     <h3>New schedule</h3>
-    <p class="muted">Tip: you can also just tell the agent, e.g. “Every weekday at 9:00, open ChatGPT, ask for today's copper market news, format it neatly and email it to my manager”.</p>
+    <p class="muted">Tip: you can also just tell the agent, e.g. “Every weekday at 9:00, open ChatGPT, ask for today’s copper market news, format it neatly and email it to my manager”.</p>
     <div class="row"><input id="sc-title" placeholder="Name (e.g. Daily market update to my manager)"></div>
     <textarea id="sc-ins" rows="3" placeholder="What should it do each time? Be complete: what to open/fetch, how to format, whom to send it to."></textarea>
     <div class="row sc-when">
-      <select id="sc-kind"><option value="daily">Every day</option><option value="weekdays">Weekdays (Mon–Fri)</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="once">Once</option><option value="interval">Every N minutes</option></select>
+      <select id="sc-kind"><option value="daily">Every day</option><option value="weekdays">Weekdays (Mon to Fri)</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="once">Once</option><option value="interval">Every N minutes</option></select>
       <input id="sc-time" type="time" value="09:00">
       <input id="sc-date" type="date" class="hidden">
       <span id="sc-days" class="hidden"></span>
@@ -90,7 +97,7 @@
       <input id="sc-every" type="number" min="15" step="15" value="60" class="hidden" title="Minutes">
     </div>
     <div class="row"><input id="sc-allowed" placeholder="May send WITHOUT asking to (emails / WhatsApp names, comma-separated) — leave empty to be asked each time"></div>
-    <div class="row"><button id="sc-add">Create schedule</button><span class="muted small">RAM AI must be running and the PC unlocked at that time.</span>
+    <div class="row"><button id="sc-add"><svg class="i" aria-hidden="true"><use href="icons.svg#calendar-clock"/></svg>Create schedule</button><span class="muted small">RAM AI must be running and the PC unlocked at that time.</span>
       <label class="inline"><input type="checkbox" id="sc-auto"> Start RAM AI with Windows</label></div>
     <div id="sc-msg" class="msg"></div>
   </section>
@@ -100,7 +107,7 @@
 
 <main id="view-hist" class="hidden"><div class="col wide"><h3>Task history</h3><div id="tasks"></div>
   <h3>Audit log</h3><pre id="audit"></pre>
-  <button id="clearhist" class="danger">Clear history</button> <button id="export">Export data</button></div></main>
+  <button id="clearhist" class="danger"><svg class="i" aria-hidden="true"><use href="icons.svg#trash-2"/></svg>Clear history</button> <button id="export"><svg class="i" aria-hidden="true"><use href="icons.svg#download"/></svg>Export data</button></div></main>
 
 <main id="view-set" class="hidden"><div class="col wide" id="settings"></div></main>
 
@@ -113,13 +120,13 @@
   <div id="w-ds"><label id="w-keylbl">DeepSeek API key<input id="w-key" type="password" autocomplete="off" placeholder="paste your API key"></label>
   <p class="muted">Stored encrypted with Windows DPAPI for your Windows user. It is never shown again or written to logs.</p></div>
   <div id="w-lo" class="hidden"><label>Local server URL (OpenAI-compatible)<input id="w-lurl" value="http://localhost:11434/v1"></label>
-  <label>Model name (e.g. qwen2.5:14b-instruct) — must support tool calling<input id="w-lmodel" placeholder="model name as shown by your server"></label>
+  <label>Model name, e.g. qwen2.5:14b-instruct (it must support tool calling)<input id="w-lmodel" placeholder="model name as shown by your server"></label>
   <p class="muted">Everything stays on this PC. Start your local server first.</p></div>
   <div id="w-msg" class="msg"></div>
   <button id="w-go">Save &amp; test connection</button>
 </div></div>
 
 <div id="toast"></div>
-<script src="app.js?v=17"></script>
+<script src="app.js?v=20"></script>
 </body>
 </html>

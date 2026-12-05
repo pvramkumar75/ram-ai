@@ -3,6 +3,7 @@
 if (location.hash.startsWith("#token=")) { sessionStorage.setItem("t", location.hash.slice(7)); history.replaceState(null, "", location.pathname); }
 let TOKEN = sessionStorage.getItem("t") || "";
 const $ = s => document.querySelector(s);
+const IC = n => `<svg class="i" aria-hidden="true"><use href="icons.svg#${n}"/></svg>`;   // Lucide icons from icons.svg
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const toast = (m, ms = 3000) => { const t = $("#toast"); t.textContent = m; t.style.display = "block"; clearTimeout(toast._t); toast._t = setTimeout(() => t.style.display = "none", ms); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -94,7 +95,7 @@ async function loadSchedules() {
   box.innerHTML = list.length ? list.map(s => `<div class="sched ${s.enabled ? "" : "off"}" data-id="${esc(s.id)}">
       <div class="sched-top"><b>${esc(s.title)}</b><span class="pill ${s.enabled ? "on" : ""}">${s.enabled ? "active" : "paused"}</span><span class="spacer"></span>
         <button class="ghost s-run">Run now</button><button class="ghost s-tog">${s.enabled ? "Pause" : "Resume"}</button><button class="ghost s-del">Delete</button></div>
-      <div class="muted small">🕘 ${esc(s.when)} · next: <b>${esc(s.enabled ? s.next_run_text : "—")}</b> · last: ${esc(s.last_run_text)}${s.last_status ? " (" + esc(s.last_status) + ")" : ""}</div>
+      <div class="muted small">${esc(s.when)} · next: <b>${esc(s.enabled ? s.next_run_text : "—")}</b> · last: ${esc(s.last_run_text)}${s.last_status ? " (" + esc(s.last_status) + ")" : ""}</div>
       <div class="small">${esc(s.instruction)}</div>
       <div class="muted small">Sends without asking to: ${s.allowed.length ? esc(s.allowed.join(", ")) : "nobody — asks you first"}</div></div>`).join("")
     : '<p class="muted">No schedules yet.</p>';
@@ -127,7 +128,7 @@ async function loadStatus() {
   if (S.version) { $("#ver").textContent = "v" + S.version; }
   const up = S.update && S.update.version !== updateDismissed ? S.update : null;
   $("#update-bar").classList.toggle("hidden", !up);
-  if (up) $("#update-text").textContent = `⬆ RAM AI ${up.version} is available (you have ${S.version}).`;
+  if (up) $("#update-text").textContent = `RAM AI ${up.version} is available (you have ${S.version}).`;
   if (!S.configured) $("#wizard").classList.remove("hidden");
 }
 function showSystem(text) { const d = document.createElement("div"); d.className = "final err"; d.textContent = text; $("#ap-misc").appendChild(d); }
@@ -155,7 +156,7 @@ $("#w-go").onclick = async () => {
 async function loadDevices() {
   try { devices = await api("/devices"); } catch { return; }
   const sel = $("#device"), cur = sel.value;
-  sel.innerHTML = devices.map(d => `<option value="${esc(d.id)}">🖥 ${esc(d.name)}${d.this_pc ? " (this PC)" : ""}${d.online ? "" : " — offline"}</option>`).join("");
+  sel.innerHTML = devices.map(d => `<option value="${esc(d.id)}">${esc(d.name)}${d.this_pc ? " (this PC)" : ""}${d.online ? "" : " — offline"}</option>`).join("");
   if (devices.some(d => d.id === cur)) sel.value = cur;
   const d = devices.find(x => x.id === sel.value);
   const p = $("#devstate"); p.textContent = d ? (d.online ? "online" : "offline") : "…"; p.className = "pill " + (d && d.online ? "on" : "off");
@@ -167,7 +168,7 @@ async function loadModelSwitch() {
     // one entry per provider, or one per model when several models are listed for it (the first is in use)
     sel.innerHTML = st.settings.llm_providers.map(p => {
       const ms = p.ready && (p.models || []).length > 1 ? p.models : [p.model];
-      return ms.map((m, i) => `<option value="${esc(p.id + "|" + (m || ""))}" ${p.active && i === 0 ? "selected" : ""} ${p.ready ? "" : "disabled"}>✦ ${esc(p.label)}${m ? " · " + esc(m) : ""}${p.ready ? "" : " (not set up)"}</option>`).join("");
+      return ms.map((m, i) => `<option value="${esc(p.id + "|" + (m || ""))}" ${p.active && i === 0 ? "selected" : ""} ${p.ready ? "" : "disabled"}>${esc(p.label)}${m ? " · " + esc(m) : ""}${p.ready ? "" : " (not set up)"}</option>`).join("");
     }).join("");
   } catch { }
 }
@@ -243,10 +244,10 @@ function buildItems(t) {
       case "approval_approved": items.push({ k: "note", cls: "good", text: "✓ You approved" }); break;
       case "approval_rejected": items.push({ k: "note", cls: "bad", text: "✗ You rejected" }); break;
       case "question_approved": items.push({ k: "note", text: `↳ You answered: “${short(d.answer, 80)}”` }); break;
-      case "authorization_granted": items.push({ k: "note", cls: "good", text: "🔓 Authorization granted — folder limits lifted, no approval prompts for this task" }); break;
+      case "authorization_granted": items.push({ k: "note", cls: "good", text: "Authorization granted — folder limits lifted, no approval prompts for this task" }); break;
       case "task_pre_approved": items.push({ k: "note", cls: "good", text: "Pre-approved: actions in this task run without prompts" }); break;
       case "task_cancelled": items.push({ k: "note", cls: "bad", text: "Stopped" }); break;
-      case "scheduled_run": items.push({ k: "note", cls: "good", text: `🕘 Scheduled run — may send without asking to: ${(d.allowed || []).join(", ") || "nobody"}` }); break;
+      case "scheduled_run": items.push({ k: "note", cls: "good", text: `Scheduled run — may send without asking to: ${(d.allowed || []).join(", ") || "nobody"}` }); break;
     }
   }
   return items;
@@ -283,15 +284,15 @@ function renderTask(t) {
   let html = hiddenCount ? `<button class="more" type="button">Show ${hiddenCount} earlier step${hiddenCount === 1 ? "" : "s"}</button>` : "";
   const lastThought = shown.map(x => x.k).lastIndexOf("thought");
   html += shown.map((it, idx) => {
-    if (it.k === "thought") return `<div class="thought ${idx !== lastThought || !running ? "collapsed" : ""}"><span class="tt">✦ Thought${it.secs ? " for " + it.secs + "s" : ""}</span><div class="tx">${esc(it.text)}</div></div>`;
+    if (it.k === "thought") return `<div class="thought ${idx !== lastThought || !running ? "collapsed" : ""}"><span class="tt">${IC("brain")}Thought${it.secs ? " for " + it.secs + "s" : ""}</span><div class="tx">${esc(it.text)}</div></div>`;
     if (it.k === "note") return `<div class="note ${it.cls || ""}">${esc(it.text)}</div>`;
     const t2 = it.ms != null ? (it.ms >= 1000 ? (it.ms / 1000).toFixed(1) + "s" : it.ms + "ms") : "";
     return `<div class="step ${it.st}"><span class="ic">${it.st === "ok" ? "✓" : it.st === "fail" ? "!" : ""}</span><span class="lbl">${esc(stepLabel(it.tool, it.args))}${it.why ? `<span class="why">${esc(short(it.why, 220))}</span>` : ""}</span><span class="t">${t2}</span></div>`;
   }).join("");
-  if (running && t.thinking_since) html += `<div class="thinking"><span class="shimmer">✦ Thinking… ${Math.max(0, Math.round(nowSec() - t.thinking_since + (t.skew || 0)))}s</span></div>`;
+  if (running && t.thinking_since) html += `<div class="thinking"><span class="shimmer">${IC("sparkles")}Thinking… ${Math.max(0, Math.round(nowSec() - t.thinking_since + (t.skew || 0)))}s</span></div>`;
   else if (running && t.state === "Awaiting approval") html += `<div class="thinking"><span class="shimmer">Waiting for you…</span></div>`;
   else if (running && t.state === "Waiting for the screen") html += `<div class="thinking"><span class="shimmer">Waiting for another task to finish with the screen…</span></div>`;
-  else if (running && !items.length) html += `<div class="thinking"><span class="shimmer">✦ Starting…</span></div>`;
+  else if (running && !items.length) html += `<div class="thinking"><span class="shimmer">${IC("sparkles")}Starting…</span></div>`;
   const steps = t.el.querySelector(".steps");
   steps.classList.toggle("hidden", !t.open);
   if (steps._h !== html) {
@@ -300,8 +301,8 @@ function renderTask(t) {
     const more = steps.querySelector(".more"); if (more) more.onclick = () => { t.showAll = true; renderTask(t); };
   }
   const fin = t.el.querySelector(".fin");
-  const fh = t.state === "Completed" ? `<div class="final"><div class="who"><span class="logo">◆</span> RAM AI</div>${md(t.result)}</div>`
-    : t.state === "Incomplete" ? `<div class="final err"><div class="who">⚠ NOT fully done</div>${md(t.result || t.error || "")}</div>`
+  const fh = t.state === "Completed" ? `<div class="final"><div class="who">${IC("circle-check")}RAM AI</div>${md(t.result)}</div>`
+    : t.state === "Incomplete" ? `<div class="final err"><div class="who">${IC("triangle-alert")}Not fully done</div>${md(t.result || t.error || "")}</div>`
     : t.state === "Failed" ? `<div class="final err">${esc(t.error || "Failed")}</div>` : t.state === "Cancelled" ? `<div class="final err">${esc(t.error || "Stopped.")}</div>` : "";
   if (fin._h !== fh) { fin.innerHTML = fh; fin._h = fh; if (fh && t._wasRunning) { t.open = false; renderTask(t); } }
   t._wasRunning = running;
@@ -320,7 +321,7 @@ function renderApprovals(list, remote) {
   for (const a of list) {
     const el = document.createElement("div"); el.className = "ap"; el.dataset.id = a.id;
     const canAll = a.kind !== "question" && !["pair_device", "remember"].includes(a.tool);
-    el.innerHTML = `<div class="tag">${a.kind === "question" ? "❓ QUESTION" : "⚠ APPROVAL NEEDED"}${remote ? " · on " + esc(remote.name) : ""}</div>
+    el.innerHTML = `<div class="tag">${a.kind === "question" ? IC("message-circle-question") + "Question for you" : IC("shield-alert") + "Approval needed"}${remote ? " · on " + esc(remote.name) : ""}</div>
       <pre>${esc(a.summary)}</pre>${a.kind === "question" ? '<input class="ans" placeholder="Type your answer… (you can also say “authorization granted”)">' : ""}
       <div class="row">${a.kind === "question" ? '<button data-d="approve">Answer</button>' : '<button data-d="approve">Approve</button>'}
       <button class="ghost" data-d="reject">${a.kind === "question" ? "Skip" : "Reject"}</button>
@@ -360,7 +361,7 @@ $("#form").onsubmit = async e => {
 async function pollTakeover() {
   let st; try { st = await api("/takeover"); } catch { return; }
   $("#takectl").classList.toggle("on", st.paused);
-  $("#takectl").textContent = st.paused ? "▶ Resume" : "🖐 Take control";
+  $("#takectl").innerHTML = st.paused ? IC("play") + "Resume" : IC("hand") + "Take control";
   const w = st.waiting, bar = $("#tkbar");
   if (w || st.paused) {
     $("#tkmsg").textContent = w ? (w.paused ? "You have control. RAM AI is waiting - press Resume (or Ctrl+Alt+P) when you're done."
@@ -377,7 +378,7 @@ setInterval(() => { if (activeTasks().length || !$("#tkbar").hidden || $("#takec
 // ---------------------------------------------------------------- voice input: HOLD 🎤 (or Ctrl+M) while you speak, let go to send
 // Edge speech recognition (no Windows setting needed); Windows speech as a fallback.
 const voice = { rec: null, held: false, via: "", base: "", finalText: "", interim: "", failed: false, t0: 0 };
-function micUI(on) { $("#mic").classList.toggle("on", on); $("#instr").classList.toggle("listening", on); $("#mic").textContent = on ? "● REC" : "🎤"; }
+function micUI(on) { $("#mic").classList.toggle("on", on); $("#instr").classList.toggle("listening", on); $("#mic").innerHTML = on ? "Listening" : IC("mic"); }
 function showVoiceText() { $("#instr").value = (voice.base + " " + voice.finalText + voice.interim).replace(/\s+/g, " ").trim(); }
 async function voiceServer() {   // Windows' own recognizer: one sentence, then sends
   micUI(true); toast("Listening… (Windows speech)", 6000);
@@ -426,7 +427,7 @@ function finishVoice() {
   showVoiceText();
   if (voice.failed === "network") { voice.failed = false; return voiceServer(); }
   if (!voice.finalText.trim()) {
-    toast(Date.now() - voice.t0 < 800 ? "Hold the 🎤 button (or Ctrl+M) while you speak, and let go to send." : "I didn't catch that - hold the button and speak a little closer to the microphone.", 5000);
+    toast(Date.now() - voice.t0 < 800 ? "Hold the mic button (or Ctrl+M) while you speak, and let go to send." : "I didn't catch that - hold the button and speak a little closer to the microphone.", 5000);
     return;
   }
   if ($("#instr").value.trim()) $("#form").requestSubmit();
@@ -489,7 +490,7 @@ let screenSize = null, lastCaption = "";
 function setCaption(t) {
   const c = $("#action-cap");
   if (t === lastCaption) return; lastCaption = t;
-  c.textContent = t ? "● " + t : ""; c.classList.toggle("hidden", !t);
+  c.textContent = t ? t : ""; c.classList.toggle("hidden", !t);
 }
 function mapPoint(x, y) {
   const img = $("#screen"), wrap = $("#screen-wrap");
@@ -526,7 +527,7 @@ async function screenLoop() {
           blobUrl = "data:image/png;base64," + r.png_b64; w = r.width; h = r.height; title = rd.name;
         } else {
           const r = await api("/screenshot?view=" + $("#view-mode").value, "GET", undefined, true);
-          if (r.status === 403) { $("#screen-empty").textContent = "🔒 A private window is in front — not shown"; $("#screen").classList.add("hidden"); }
+          if (r.status === 403) { $("#screen-empty").textContent = "A private window is in front — not shown"; $("#screen").classList.add("hidden"); }
           else if (r.ok) {
             blobUrl = URL.createObjectURL(await r.blob());
             w = +r.headers.get("X-Screen-W"); h = +r.headers.get("X-Screen-H");
@@ -635,8 +636,8 @@ async function renderSettings() {
   <section><h3>What RAM AI has learned</h3><p class="muted">Short notes it writes for itself when a task only worked after something failed. They are about operating apps, never about approvals. Delete any that are wrong.</p><div id="lessons"></div></section>
   <section><h3>General</h3><div class="row"><input id="g-user" value="${esc(s.user_name || "")}" placeholder="Your name"><button id="g-usave">Save my name</button></div>
     <div class="row"><input id="g-name" value="${esc(s.device_name)}"><button id="g-save">Rename this PC</button></div>
-    <div class="row"><label class="muted" style="flex:0 0 auto">🎤 Voice language</label><select id="g-vlang">${[["en-IN", "English (India)"], ["en-US", "English (US)"], ["en-GB", "English (UK)"], ["hi-IN", "Hindi"], ["te-IN", "Telugu"], ["ta-IN", "Tamil"], ["kn-IN", "Kannada"], ["ml-IN", "Malayalam"], ["mr-IN", "Marathi"], ["bn-IN", "Bengali"], ["gu-IN", "Gujarati"]].map(([v, n]) => `<option value="${v}" ${v === (s.voice_lang || "en-IN") ? "selected" : ""}>${n}</option>`).join("")}</select>
-      <span class="muted small" style="flex:0 0 auto">Hold 🎤 (or Ctrl+M) while you speak, let go to send</span></div>
+    <div class="row"><label class="muted" style="flex:0 0 auto">Voice language</label><select id="g-vlang">${[["en-IN", "English (India)"], ["en-US", "English (US)"], ["en-GB", "English (UK)"], ["hi-IN", "Hindi"], ["te-IN", "Telugu"], ["ta-IN", "Tamil"], ["kn-IN", "Kannada"], ["ml-IN", "Malayalam"], ["mr-IN", "Marathi"], ["bn-IN", "Bengali"], ["gu-IN", "Gujarati"]].map(([v, n]) => `<option value="${v}" ${v === (s.voice_lang || "en-IN") ? "selected" : ""}>${n}</option>`).join("")}</select>
+      <span class="muted small" style="flex:0 0 auto">Hold the mic button (or Ctrl+M) while you speak, let go to send</span></div>
     <div class="row"><label class="tog"><input type="checkbox" id="g-dock" ${s.dock_while_working !== false ? "checked" : ""}> While a task runs, keep RAM AI on the right edge of the screen and the apps it works in on the left, so the work never hides this page</label></div>
     <div class="row"><label class="tog"><input type="checkbox" id="g-upd" ${s.update_check !== false ? "checked" : ""}> Tell me when a new version of RAM AI is available</label><button class="ghost" id="g-updnow">Check now</button></div>
     <p class="muted">Version ${esc(S.version)} · Emergency stop: Ctrl+Alt+Q · Take control: Ctrl+Alt+P · Voice: hold Ctrl+M · Retention: ${esc(s.retention_days)} days</p></section>`;
@@ -718,3 +719,14 @@ boot().then(() => { screenLoop(); });
 (function loop() { Promise.all([pollTasks(), pollApprovals()]).finally(() => setTimeout(loop, activeTasks().length ? 450 : 1500)); })();
 setInterval(loadDevices, 15000); setInterval(loadStatus, 10000);
 setInterval(() => { for (const t of activeTasks()) renderTask(t); }, 1000);
+
+// ---------------------------------------------------------------- light / dark colours (remembered on this PC)
+(function themeChooser() {
+  const sel = $("#theme"); if (!sel) return;
+  let pref = "auto";
+  try { pref = localStorage.getItem("ramai-theme") || "auto"; } catch { }
+  const apply = t => { if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; };
+  sel.value = ["auto", "light", "dark"].includes(pref) ? pref : "auto";
+  apply(sel.value);
+  sel.onchange = () => { try { localStorage.setItem("ramai-theme", sel.value); } catch { } apply(sel.value); };
+})();
