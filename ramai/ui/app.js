@@ -601,6 +601,10 @@ async function renderSettings() {
     <div class="row"><label class="inline"><input type="checkbox" id="v-pause" ${S.screenshot_sharing ? "" : "checked"}> Pause screenshot sharing</label></div>
     <label>Excluded apps / window-title words (never captured or controlled), one per line<textarea id="s-ex" rows="3">${esc(s.excluded_apps.join("\n"))}</textarea></label>
     <button id="v-ex">Save exclusions</button><div id="v-out" class="msg"></div></section>
+  <section><h3>Web search (Tavily)</h3>
+    <p class="muted">For reliable live web search, add your free Tavily key (sign up at tavily.com, then copy the key that starts with tvly-). It is stored encrypted on this PC. Your search questions are sent to Tavily. Without a key, RAM AI uses a basic built-in search and drops results that do not match the question.</p>
+    <div class="row"><input id="tv-key" type="password" autocomplete="off" placeholder="${s.secrets_set.tavily ? "•••••• key saved (type a new one to replace)" : "Tavily API key (tvly-…)"}"><button id="tv-save">Save</button><button class="ghost" id="tv-test">Test</button>${s.secrets_set.tavily ? '<button class="ghost" id="tv-del">Delete key</button>' : ""}</div>
+    <div id="tv-out" class="msg"></div></section>
   <section><h3>Capabilities</h3>
     <div class="row"><span>Web search &amp; reading web pages</span><label class="inline"><input type="checkbox" id="c-web" ${s.web_access !== false ? "checked" : ""}> enabled</label></div>
     <div class="row"><span>Read my Desktop, Documents, Downloads and OneDrive (read-only)</span><button id="c-quick">Grant read access</button></div>
@@ -672,6 +676,9 @@ async function renderSettings() {
   $("#v-test").onclick = guard(async () => { const r = await api("/vision/test", "POST"); out("#v-out", r.ok, r.ok ? "Vision OK: " + r.reply : r.error); });
   $("#v-pause").onchange = guard(async () => api("/screenshot_sharing", "POST", { enabled: !$("#v-pause").checked }));
   $("#v-ex").onclick = guard(async () => { await api("/settings", "POST", { excluded_apps: $("#s-ex").value.split("\n").map(x => x.trim()).filter(Boolean) }); toast("Saved"); });
+  $("#tv-save").onclick = guard(async () => { const v = $("#tv-key").value.trim(); if (!v) { out("#tv-out", false, "Paste the key first."); return; } await api("/secrets/tavily", "POST", { value: v }); $("#tv-key").value = ""; out("#tv-out", true, "Saved. Testing…"); const r = await api("/web/test", "POST"); out("#tv-out", r.ok, r.ok ? `Tavily works: ${r.results} live results (e.g. “${r.first}”).` : r.error); });
+  $("#tv-test").onclick = guard(async () => { out("#tv-out", true, "Testing…"); const r = await api("/web/test", "POST"); out("#tv-out", r.ok, r.ok ? `Tavily works: ${r.results} live results (e.g. “${r.first}”).` : r.error); });
+  if ($("#tv-del")) $("#tv-del").onclick = guard(async () => { if (confirm("Delete the Tavily key from this PC?")) { await api("/secrets/tavily", "DELETE"); renderSettings(); } });
   $("#c-web").onchange = guard(async () => { await api("/settings", "POST", { web_access: $("#c-web").checked }); toast("Saved"); });
   $("#c-quick").onclick = guard(async () => { const r = await api("/roots/quick", "POST", { write: false }); toast(r.added.length ? "Read access granted: " + r.added.length + " folders" : "Already granted"); renderSettings(); });
   $("#r-pick").onclick = guard(async () => { const r = await api("/roots/pick", "POST"); if (r.path) $("#r-path").value = r.path.replace(/\//g, "\\"); });

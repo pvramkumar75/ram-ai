@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "RAM AI"
-VERSION = "0.6.2"
+VERSION = "0.6.3"
 
 
 def data_dir() -> Path:

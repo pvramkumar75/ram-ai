@@ -73,7 +73,7 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
     def public_settings() -> dict:
         s = dict(app.settings.data)
         s["roots"] = app.policy.roots()
-        s["secrets_set"] = {"deepseek": app.secrets.has("deepseek"), "vision": app.secrets.has("vision")}
+        s["secrets_set"] = {"deepseek": app.secrets.has("deepseek"), "vision": app.secrets.has("vision"), "tavily": app.secrets.has("tavily")}
         s["llm_providers"] = app.deepseek.providers_status()
         s["peers"] = [{k: v for k, v in p.items() if k != "fingerprint"} for p in s.get("peers", [])]
         return s
@@ -99,7 +99,7 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
     async def set_secret(name: str, body: dict = Body(...)):
         from .providers import LLM_SECRETS
 
-        if name not in LLM_SECRETS | {"vision"}:
+        if name not in LLM_SECRETS | {"vision", "tavily"}:
             raise HTTPException(404)
         v = str(body.get("value", "")).strip()
         if len(v) < 4:
@@ -112,7 +112,7 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
     async def del_secret(name: str):
         from .providers import LLM_SECRETS
 
-        if name not in LLM_SECRETS | {"vision"}:
+        if name not in LLM_SECRETS | {"vision", "tavily"}:
             raise HTTPException(404)
         app.secrets.delete(name)
         return {"ok": True}
@@ -149,6 +149,19 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
             return r
         except (ProviderError, Exception) as e:
             return {"ok": False, "error": redact(str(e)) or type(e).__name__}
+
+    @api.post("/api/web/test")
+    async def web_test():
+        from .tools.web import tavily_search
+
+        key = app.secrets.get("tavily")
+        if not key:
+            return {"ok": False, "error": "No Tavily key saved yet."}
+        try:
+            res, answer = await tavily_search(key, "LME copper price", 3)
+        except PolicyError as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": True, "results": len(res), "first": res[0]["title"] if res else ""}
 
     @api.post("/api/vision/test")
     async def test_vision():

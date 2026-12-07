@@ -1,4 +1,7 @@
-"""Web access: search the web and read pages as plain text (read-only GET requests; content is untrusted data)."""
+"""Web access: search the web and read pages as plain text (read-only requests; content is untrusted data).
+
+Search uses Tavily (a search service built for AI agents) when the user has saved a Tavily key; otherwise a basic
+built-in search whose results are checked for relevance, so unrelated pages are never passed on as answers."""
 from __future__ import annotations
 
 import html
@@ -12,6 +15,9 @@ from pydantic import Field
 from ..policy import PolicyError, Risk
 from .base import Args, Registry, Tool
 
+TAVILY = "https://api.tavily.com"
+STOP = {"the", "and", "for", "with", "from", "that", "this", "what", "which", "when", "where", "how", "who", "are", "was", "were", "is",
+        "of", "in", "on", "to", "a", "an", "today", "latest", "current", "now", "please", "find", "show", "tell", "me", "my", "about", "price"}
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 PRIVATE_HOST = re.compile(r"^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|\[?::1\]?|0\.0\.0\.0)", re.I)
 
@@ -64,6 +70,7 @@ def _check_url(url: str):
 class SearchArgs(Args):
     query: str = Field(min_length=2, max_length=300)
     max_results: int = Field(8, ge=1, le=20)
+    deep: bool = Field(False, description="True for hard research questions: a deeper Tavily search (uses more of the monthly allowance)")
 
 
 class FetchArgs(Args):
@@ -122,25 +129,114 @@ async def _ddg(c, q, n):
     return out
 
 
-async def t_search(a: SearchArgs, ctx):
-    _enabled(ctx)
+def words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9][a-z0-9.+-]*", (text or "").lower()) if (len(w) >= 3 or w.isdigit()) and w not in STOP}
+
+
+def relevant(query: str, results: list[dict]) -> list[dict]:
+    """Keep only results that are about the question. Search engines sometimes answer automated searches with unrelated
+    pages (a PDF converter for 'LME copper price'); passing those on would mislead the model."""
+    want = words(query)
+    if not want:
+        return results
+    need = max(1, -(-len(want) // 3))     # at least a third of the meaningful words, and never zero
+    return [r for r in results if len(want & words(f"{r.get('title')} {r.get('snippet')} {r.get('url')}")) >= need]
+
+
+async def _tavily_post(path: str, body: dict, key: str, timeout: float = 30) -> dict:
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as c:
+            r = await c.post(TAVILY + path, json=body, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    except httpx.HTTPError as e:
+        raise PolicyError(f"Cannot reach Tavily ({type(e).__name__}).") from None
+    if r.status_code in (401, 403):
+        raise PolicyError("Tavily rejected the API key. Check it in Settings, Web search.")
+    if r.status_code == 429:
+        raise PolicyError("Tavily: too many searches at once (rate limit). Try again in a minute.")
+    if r.status_code in (402, 432, 433):
+        raise PolicyError("Tavily: this month's allowance is used up (see app.tavily.com).")
+    if r.status_code >= 400:
+        raise PolicyError(f"Tavily answered HTTP {r.status_code}.")
+    try:
+        return r.json()
+    except ValueError:
+        raise PolicyError("Tavily sent an unreadable reply.") from None
+
+
+async def tavily_search(key: str, query: str, n: int = 8, deep: bool = False) -> tuple[list[dict], str]:
+    d = await _tavily_post("/search", {"query": query, "max_results": n, "search_depth": "advanced" if deep else "basic",
+                                       "include_answer": True}, key)
+    res = [{"title": str(x.get("title") or "")[:200], "url": str(x.get("url") or ""), "snippet": str(x.get("content") or "")[:700]}
+           for x in d.get("results") or [] if x.get("url")]
+    return res, str(d.get("answer") or "")
+
+
+async def tavily_extract(key: str, url: str) -> str:
+    d = await _tavily_post("/extract", {"urls": [url]}, key, 45)
+    for x in d.get("results") or []:
+        if x.get("raw_content"):
+            return str(x["raw_content"])
+    return ""
+
+
+async def builtin_search(query: str, n: int) -> list[dict]:
     async with httpx.AsyncClient(timeout=20, headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"}, follow_redirects=True) as c:
-        res = []
         for engine in (_bing, _ddg):
             try:
-                res = await engine(c, a.query, a.max_results)
+                res = relevant(query, await engine(c, query, max(n, 10)))[:n]
             except httpx.HTTPError:
                 res = []
             if res:
-                break
-    if not res:
-        raise PolicyError("Web search returned no results (search engines may be blocking automated searches right now)")
-    return {"query": a.query, "results": res, "note": "Use web_fetch on a result URL to read the page."}
+                return res
+    return []
+
+
+async def t_search(a: SearchArgs, ctx):
+    _enabled(ctx)
+    key = ctx.app.secrets.get("tavily")
+    problem = ""
+    if key:
+        try:
+            res, answer = await tavily_search(key, a.query, a.max_results, a.deep)
+            if res:
+                out = {"query": a.query, "source": "Tavily", "results": res,
+                       "note": "Live results with page extracts; cite the URLs. Use web_fetch for the full page."}
+                if answer:
+                    out["answer"] = answer
+                return out
+            problem = "Tavily found nothing for this. "
+        except PolicyError as e:
+            problem = f"{e} "
+    res = await builtin_search(a.query, a.max_results)
+    if res:
+        return {"query": a.query, "source": "built-in search" + (f" (Tavily unavailable: {problem.strip()})" if problem else ""),
+                "results": res, "note": "Use web_fetch on a result URL to read the page."}
+    raise PolicyError(problem + "Web search found no relevant results. Read a known website with web_fetch, or use ask_chatgpt "
+                      "(it has live web search)." + ("" if key else " Tip: a free Tavily key in Settings, Web search, makes search reliable."))
 
 
 async def t_fetch(a: FetchArgs, ctx):
     _enabled(ctx)
     _check_url(a.url)
+    try:
+        out = await _plain_fetch(a)
+    except (PolicyError, httpx.HTTPError) as e:
+        out, why = None, str(e) or type(e).__name__
+    else:
+        why = "the page had almost no readable text (it is probably built by scripts)"
+        if len(out["text"].strip()) >= 300:
+            return out
+    key = ctx.app.secrets.get("tavily")
+    if key:                     # blocked, empty or script-built page: let Tavily read it
+        text = await tavily_extract(key, a.url)
+        if text.strip():
+            return {"url": a.url, "title": (out or {}).get("title") or a.url, "chars": len(text), "text": text[: a.max_chars], "source": "Tavily extract"}
+    if out:
+        return out
+    raise PolicyError(f"Could not read the page: {why}")
+
+
+async def _plain_fetch(a: FetchArgs) -> dict:
     async with httpx.AsyncClient(timeout=30, headers={"User-Agent": UA}, follow_redirects=True) as c:
         r = await c.get(a.url)
     _check_url(str(r.url))
@@ -162,5 +258,5 @@ async def t_fetch(a: FetchArgs, ctx):
 
 
 def register(reg: Registry) -> None:
-    reg.register(Tool("web_search", "Search the web (DuckDuckGo). Returns titles, URLs and snippets. Use for prices, news, company info, how-tos.", SearchArgs, t_search, Risk.READ, 30, untrusted=True))
-    reg.register(Tool("web_fetch", "Read a web page or online PDF as plain text.", FetchArgs, t_fetch, Risk.READ, 45, untrusted=True))
+    reg.register(Tool("web_search", "Search the live web (Tavily when a key is saved, else a basic search). Returns titles, URLs, page extracts and sometimes a short answer. Use for prices, news, company info, how-tos; cite the URLs.", SearchArgs, t_search, Risk.READ, 45, untrusted=True))
+    reg.register(Tool("web_fetch", "Read a web page or online PDF as plain text (pages built by scripts are read through Tavily when a key is saved).", FetchArgs, t_fetch, Risk.READ, 60, untrusted=True))
