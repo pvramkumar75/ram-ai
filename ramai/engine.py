@@ -938,8 +938,11 @@ class Orchestrator:
             if ctx.schedule and not ctx.schedule.get("test") and getattr(app, "telegram", None):   # a scheduled run nobody watched did not do its job: say so
                 row = app.db.one("SELECT state,result,error FROM tasks WHERE id=?", (tid,))
                 if row and row["state"] in ("Failed", "Incomplete"):
+                    sid = ctx.schedule.get("id")
                     asyncio.get_running_loop().create_task(app.telegram.alert(
-                        f"⚠ Scheduled '{ctx.schedule.get('title')}' was not completed.\n{(row['result'] or row['error'] or '')[:600]}"))
+                        f"⚠ Scheduled '{ctx.schedule.get('title')}' was not completed.\n{(row['result'] or row['error'] or '')[:600]}",
+                        {"inline_keyboard": [[{"text": "▶ Run again", "callback_data": f"sr:{sid}"},
+                                              {"text": "⏸ Pause it", "callback_data": f"sp:{sid}"}]]} if sid else None))
             app.indicator.hide()
             if tk:
                 tk.disarm()

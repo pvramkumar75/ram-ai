@@ -11,6 +11,7 @@ import io
 import re
 import secrets as pysecrets
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -29,11 +30,19 @@ HELP = ("RAM AI on your phone. Just type what you want done, for example:\n"
         "  Send the copper rate report to the sales team\n\n"
         "/status  what is running now\n"
         "/tasks  your last tasks\n"
+        "/schedules  your routines: run now, pause or resume\n"
         "/cancel  stop the running task(s)\n"
         "/stop  emergency stop of everything\n"
         "/screenshot  see the PC screen (if you turned it on)\n"
         "/unpair  disconnect this phone\n\n"
+        "Reply to a result to follow up on it (for example: now send that to Ravi).\n"
+        "If a task made files, tap 'Send me the files' under its result.\n"
         "Anything that sends, deletes or overwrites asks you here first: tap Approve or Decline.")
+MENU = [("status", "What is running now"), ("tasks", "Your last tasks"), ("schedules", "Run, pause or resume routines"),
+        ("cancel", "Stop the running task"), ("stop", "Emergency stop of everything"), ("screenshot", "See the PC screen"),
+        ("help", "What I can do")]
+MAX_FILE = 45 * 1024 * 1024       # Telegram bots may send up to 50 MB
+MAX_FILES = 5
 
 
 def chunks(text: str, n: int = 3900, limit: int = 3) -> list[str]:
@@ -114,13 +123,13 @@ class Telegram:
             mid = (await self._call("sendMessage", p))["message_id"]
         return mid
 
-    async def alert(self, text: str) -> bool:
+    async def alert(self, text: str, markup: dict | None = None) -> bool:
         """A short notice to the paired phone (PC locked, schedule failed, update available). Never raises."""
         chat = int(self.cfg().get("chat_id") or 0)
         if not chat or not self.token():
             return False
         try:
-            await self.send(chat, text)
+            await self.send(chat, text, markup)
             return True
         except PolicyError:
             return False
@@ -206,6 +215,10 @@ class Telegram:
 
     # ------------------------------------------------------------------ loops
     async def _main(self) -> None:
+        try:      # the "/" menu in Telegram
+            await self._call("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in MENU]})
+        except Exception:
+            pass
         await asyncio.gather(self._poll_loop(), self._watch_loop())
 
     async def _poll_loop(self) -> None:
@@ -313,6 +326,14 @@ class Telegram:
                     self.shown.pop(aid, None)
                     await self.send(chat, "That question is no longer waiting (it was answered or timed out).")
                 return
+            prev = self._result_task(rt.get("message_id"))
+            if prev and not text.startswith("/"):
+                row = self.app.db.one("SELECT instruction,result,error FROM tasks WHERE id=?", (prev,))
+                if row:
+                    earlier = (row["instruction"] or "").split("\n[Follow-up to an earlier task.")[0]
+                    await self._new_task(chat, f"{text}\n[Follow-up to an earlier task. Earlier request: {earlier[:800]}\n"
+                                               f"Earlier result: {(row['result'] or row['error'] or '')[:2000]}]", follow_up=True)
+                    return
         cmd = text.split()[0].lower().split("@")[0] if text.startswith("/") else ""
         app = self.app
         if cmd in ("/start", "/help"):
@@ -321,6 +342,8 @@ class Telegram:
             await self.send(chat, self._status_text())
         elif cmd == "/tasks":
             await self.send(chat, self._tasks_text())
+        elif cmd == "/schedules":
+            await self._schedules(chat)
         elif cmd == "/stop":
             app.orchestrator.emergency_stop()
             self.audit("telegram_emergency_stop")
@@ -339,7 +362,7 @@ class Telegram:
         else:
             await self._new_task(chat, text)
 
-    async def _new_task(self, chat: int, text: str) -> None:
+    async def _new_task(self, chat: int, text: str, follow_up: bool = False) -> None:
         app = self.app
         if not app.configured():
             await self.send(chat, "RAM AI is not fully set up on the PC yet (it needs a device name and an AI key).")
@@ -358,11 +381,22 @@ class Telegram:
         tid = app.orchestrator.create(text, app.device_name, allow_grant=False)
         self.follow(tid)
         self.audit("task_from_telegram", {"instruction": text[:300]}, tid)
-        await self.send(chat, f"▶ On it ({tid[:4]}). I'll message you when it is done or when I need your OK." + note)
+        await self.send(chat, ("↩ Following up on that. " if follow_up else "▶ On it. ") +
+                        f"({tid[:4]}) I'll message you when it is done or when I need your OK." + note)
 
     async def _callback(self, cb: dict, chat: int) -> None:
         data = str(cb.get("data") or "")
         kind, _, aid = data.partition(":")
+        if kind in ("sr", "sp", "su", "fs"):
+            try:
+                note = await self._action(kind, aid, chat)
+            except (ValueError, PolicyError) as e:
+                note = str(e)
+            try:
+                await self._call("answerCallbackQuery", {"callback_query_id": cb.get("id"), "text": note[:190]})
+            except PolicyError:
+                pass
+            return
         row = self.app.db.one("SELECT kind,tool,risk,status FROM approvals WHERE id=?", (aid,))
         note = ""
         if kind in ("ay", "at", "an") and row and row["status"] == "pending":
@@ -387,6 +421,70 @@ class Telegram:
             await self._finish_msg(chat, aid, ("✅ " if note.startswith("Approved") else "🚫 " if note == "Declined" else "") + note)
         if note == "Declined":
             await self.send(chat, "Understood, nothing was sent. If you want it changed, just send me the new wording or instruction.")
+
+    async def _action(self, kind: str, key: str, chat: int) -> str:
+        """A tap on a schedule or files button. Only the paired owner gets here."""
+        sch = self.app.scheduler
+        if kind == "fs":
+            files = self.task_files(key)
+            if not files:
+                return "No files from that task are left in the output folder."
+            for p in files:
+                await self._call("sendDocument", {"chat_id": chat}, files={"document": (p.name, p.read_bytes(), "application/octet-stream")},
+                                 timeout=120)
+            self.audit("telegram_files_sent", {"files": [p.name for p in files]}, key)
+            return f"Sent {len(files)} file(s)"
+        s = sch.get(key)
+        if not s:
+            return "That routine no longer exists."
+        if kind == "sr":
+            if s["running"]:
+                return "It is already running."
+            tid = sch.run_now(key, "from phone")
+            self.follow(tid)
+            self.audit("schedule_run_from_phone", {"id": key, "title": s["title"]}, tid)
+            await self.send(chat, f"▶ Running '{s['title']}' now. I'll message you when it is done.")
+            return "Started"
+        sch.set_enabled(key, kind == "su")
+        self.audit("schedule_resumed_from_phone" if kind == "su" else "schedule_paused_from_phone", {"id": key, "title": s["title"]})
+        s = sch.get(key)
+        await self.send(chat, f"▶ Resumed '{s['title']}'. Next run: {s['next_run_text']}." if kind == "su"
+                        else f"⏸ Paused '{s['title']}'. It will not run until you resume it.")
+        return "Resumed" if kind == "su" else "Paused"
+
+    def task_files(self, tid: str) -> list[Path]:
+        """Files a task saved in RAM AI's output folder (newest first): only those written while that task ran."""
+        row = self.app.db.one("SELECT created,updated FROM tasks WHERE id=?", (tid,))
+        out = Path(self.app.settings.get("output_dir") or "")
+        if not row or not row["created"] or not str(out) or not out.is_dir():
+            return []
+        lo, hi = row["created"] - 2, (row["updated"] or time.time()) + 5
+        found = []
+        for p in out.rglob("*"):
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            if p.is_file() and lo <= st.st_mtime <= hi and 0 < st.st_size <= MAX_FILE and not p.name.startswith(("~$", ".")):
+                found.append((st.st_mtime, p))
+        return [p for _, p in sorted(found, reverse=True)[:MAX_FILES]]
+
+    def _result_task(self, mid) -> str | None:
+        return next((t for m, t in self.cfg().get("results") or [] if m == mid), None)
+
+    async def _schedules(self, chat: int) -> None:
+        rows = self.app.scheduler.list()
+        if not rows:
+            await self.send(chat, "You have no routines yet. Ask me, for example: every weekday at 10 send me the copper rate.")
+            return
+        for s in rows[:10]:
+            on = bool(s["enabled"])
+            last = (s.get("last_status") or "").strip()
+            text = (f"📅 {s['title']}\n{s['when']}\n" + (f"Next: {s['next_run_text']}" if on else "⏸ Paused") +
+                    (f"\nLast run {s['last_run_text']}: {last[:160]}" if last else ""))
+            row = [{"text": "▶ Run now", "callback_data": f"sr:{s['id']}"} if not s["running"] else {"text": "⏳ Running…", "callback_data": f"sr:{s['id']}"},
+                   {"text": "⏸ Pause", "callback_data": f"sp:{s['id']}"} if on else {"text": "▶ Resume", "callback_data": f"su:{s['id']}"}]
+            await self.send(chat, text, {"inline_keyboard": [row]})
 
     def _phone_may(self, row: dict) -> bool:
         return row.get("risk") != "high" or self.cfg().get("phone_high_risk", True) is not False
@@ -433,10 +531,16 @@ class Telegram:
             if not row:
                 self.unfollow(tid)
             elif row["state"] in TERMINAL:
-                body = {"Completed": "✅ Done.\n\n" + (row["result"] or ""), "Failed": "❌ Could not finish.\n\n" + (row["error"] or ""),
-                        "Incomplete": "⚠ NOT fully done.\n\n" + (row["result"] or row["error"] or ""),
+                hint = " (Reply to follow up.)"
+                body = {"Completed": "✅ Done." + hint + "\n\n" + (row["result"] or ""),
+                        "Failed": "❌ Could not finish." + hint + "\n\n" + (row["error"] or ""),
+                        "Incomplete": "⚠ NOT fully done." + hint + "\n\n" + (row["result"] or row["error"] or ""),
                         "Cancelled": "⏹ Cancelled."}[row["state"]]
-                await self.send(chat, body.strip())           # only forgotten once it really went out
+                files = self.task_files(tid) if row["state"] != "Cancelled" else []
+                markup = {"inline_keyboard": [[{"text": f"📎 Send me the files ({len(files)})", "callback_data": f"fs:{tid}"}]]} if files else None
+                mid = await self.send(chat, body.strip(), markup)           # only forgotten once it really went out
+                if mid and row["state"] != "Cancelled":
+                    self.save(results=((self.cfg().get("results") or []) + [[mid, tid]])[-40:])
                 self.unfollow(tid)
         pend = self.app.approvals.pending()
         ids = {a["id"] for a in pend}

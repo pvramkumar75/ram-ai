@@ -336,3 +336,81 @@ async def test_decline_has_its_own_button_and_says_nothing_was_sent(tg, app, mon
     assert [len(r) for r in rows] == [1, 1, 1] and rows[-1][0]["callback_data"] == "an:ap1"        # every button on its own row
     await tg.handle({"update_id": 9, "callback_query": {"id": "c", "from": {"id": OWNER}, "data": "an:ap1"}})
     assert got == [("reject", "phone")] and "nothing was sent" in tg.fake.texts()[-1].lower()
+
+
+# ------------------------------------------------------------------ phone extras: routines, follow-ups, files
+def tap(data, uid=OWNER, n=[0]):
+    n[0] += 1
+    return {"update_id": 5000 + n[0], "callback_query": {"id": f"cb{n[0]}", "from": {"id": uid}, "data": data}}
+
+
+def routine(app, title="Copper rate"):
+    return app.scheduler.create(title, "Send the copper rate to me", {"kind": "daily", "time": "10:00"}, [])
+
+
+async def test_schedules_list_with_run_and_pause_buttons(tg, app, monkeypatch):
+    await paired(tg, app)
+    s = routine(app)
+    await tg.handle(msg("/schedules"))
+    sent = tg.fake.sent()[-1]
+    assert "Copper rate" in sent["text"] and "Next:" in sent["text"]
+    assert [b["callback_data"] for b in sent["reply_markup"]["inline_keyboard"][0]] == [f"sr:{s['id']}", f"sp:{s['id']}"]
+    await tg.handle(tap(f"sp:{s['id']}", uid=999))                          # a stranger's tap does nothing
+    assert app.scheduler.get(s["id"])["enabled"]
+    await tg.handle(tap(f"sp:{s['id']}"))
+    assert not app.scheduler.get(s["id"])["enabled"] and "Paused" in tg.fake.texts()[-1]
+    await tg.handle(tap(f"su:{s['id']}"))
+    assert app.scheduler.get(s["id"])["enabled"] and "Resumed" in tg.fake.texts()[-1]
+    started = []
+    monkeypatch.setattr(app.scheduler, "run_now", lambda sid, reason="manual", **k: started.append((sid, reason)) or "tskS")
+    await tg.handle(tap(f"sr:{s['id']}"))
+    assert started == [(s["id"], "from phone")] and "tskS" in tg.tracked and "Running" in tg.fake.texts()[-1]
+
+
+async def test_tapping_a_deleted_routine_is_harmless(tg, app):
+    await paired(tg, app)
+    await tg.handle(tap("sr:gone1234"))
+    assert tg.fake.sent("answerCallbackQuery")[-1]["text"] == "That routine no longer exists."
+
+
+async def test_reply_to_a_result_starts_a_follow_up_with_its_context(tg, app, monkeypatch):
+    await paired(tg, app)
+    app.db.exec("INSERT INTO tasks(id,instruction,device,state,result,created,updated) VALUES('tskA','What is copper today?','d','Completed','Copper is 912.5',1,1)")
+    tg.tracked["tskA"] = time.time()
+    await tg.watch_once()
+    result_mid = tg.cfg()["results"][-1][0]
+    assert "Reply to follow up" in tg.fake.texts()[-1]
+    made = {}
+    monkeypatch.setattr(app.orchestrator, "create", lambda ins, *a, **k: made.update(ins=ins, k=k) or "tskB")
+    await tg.handle(msg("now send that to Ravi", reply_to=result_mid))
+    assert made["ins"].startswith("now send that to Ravi") and "What is copper today?" in made["ins"] and "Copper is 912.5" in made["ins"]
+    assert made["k"]["allow_grant"] is False and "Following up" in tg.fake.texts()[-1]
+
+
+async def test_files_the_task_made_come_to_the_phone_only_when_tapped(tg, app, tmp_path):
+    await paired(tg, app)
+    out = tmp_path / "phone_out"
+    out.mkdir()
+    app.settings.set("output_dir", str(out))
+    t0 = time.time()
+    (out / "old.xlsx").write_text("before the task")
+    import os
+    os.utime(out / "old.xlsx", (t0 - 3600, t0 - 3600))
+    app.db.exec("INSERT INTO tasks(id,instruction,device,state,result,created,updated) VALUES('tskF','make a chart','d','Completed','Saved chart.png',?,?)",
+                (t0, t0 + 30))
+    (out / "chart.png").write_bytes(b"png")
+    (out / "~$lock.xlsx").write_text("office lock file")
+    assert [p.name for p in tg.task_files("tskF")] == ["chart.png"]
+    tg.tracked["tskF"] = time.time()
+    await tg.watch_once()
+    btn = tg.fake.sent()[-1]["reply_markup"]["inline_keyboard"][0][0]
+    assert btn["callback_data"] == "fs:tskF" and "(1)" in btn["text"]
+    assert tg.fake.sent("sendDocument") == []                                # nothing goes out until tapped
+    await tg.handle(tap("fs:tskF"))
+    assert len([c for c in tg.fake.calls if c[0] == "sendDocument"]) == 1
+
+
+async def test_a_failed_routine_alert_offers_run_again_and_pause(tg, app):
+    await paired(tg, app)
+    assert await tg.alert("⚠ Scheduled 'x' was not completed.", {"inline_keyboard": [[{"text": "▶ Run again", "callback_data": "sr:abc"}]]})
+    assert tg.fake.sent()[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "sr:abc"
