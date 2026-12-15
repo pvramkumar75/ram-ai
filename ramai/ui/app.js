@@ -25,6 +25,7 @@ var S = null, devices = [], tokenBad = false;
 const remoteSel = () => { const id = $("#device").value; const d = devices.find(x => x.id === id); return d && !d.this_pc ? d : null; };
 
 // ---------------------------------------------------------------- Markdown (safe) for agent replies
+const CHECK_RE = /^[\s#*_>]*needs your check[\s:*_]*$/i;
 function md(src) {
   const inline = s => esc(s)
     .replace(/`([^`]+)`/g, "<code>$1</code>")
@@ -40,7 +41,17 @@ function md(src) {
       const rows = []; while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(lines[i++]);
       const cells = r => r.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
       const body = rows.filter(r => !/^[\s|:-]+$/.test(r));
-      out += "<table>" + body.map((r, k) => "<tr>" + cells(r).map(c => k === 0 ? `<th>${inline(c)}</th>` : `<td>${inline(c)}</td>`).join("") + "</tr>").join("") + "</table>";
+      const save = body.length > 2 ? `<button type="button" class="more csv">${IC("download")}Save for Excel</button>` : "";
+      out += `<div class="tbl">${save}<div class="tbl-x"><table>` + body.map((r, k) => "<tr>" + cells(r).map(c => k === 0 ? `<th scope="col">${inline(c)}</th>` : `<td>${inline(c)}</td>`).join("") + "</tr>").join("") + "</table></div></div>";
+      continue;
+    }
+    if (CHECK_RE.test(l)) {   // "NEEDS YOUR CHECK:" + bullets "problem => next step"
+      const its = []; i++;
+      while (i < lines.length && (!lines[i].trim() || /^\s*([-*•]|\d+[.)])\s+/.test(lines[i]))) { if (lines[i].trim()) its.push(lines[i].replace(/^\s*([-*•]|\d+[.)])\s+/, "")); else if (its.length) break; i++; }
+      if (its.length) out += `<section class="check"><div class="check-h">${IC("triangle-alert")}Needs your check</div>` + its.map(t => {
+        const [what, next] = t.split(/\s*=>\s*/); const plain = x => x.replace(/[*_`]/g, "").trim();
+        return `<div class="check-i"><div>${inline(what)}</div>${next ? `<button type="button" class="ghost act" data-ask="${esc(plain(next).replace(/[.\s]+$/, "") + ". About: " + plain(what))}">${esc(plain(next).replace(/[.\s]+$/, ""))}</button>` : ""}</div>`;
+      }).join("") + "</section>";
       continue;
     }
     if (/^\s*([-*•]|\d+[.)])\s+/.test(l)) {
@@ -52,15 +63,19 @@ function md(src) {
     const h = l.match(/^#{1,6}\s+(.*)$/);
     if (h) { out += `<p class="h">${inline(h[1])}</p>`; i++; continue; }
     if (/^\s*(-{3,}|\*{3,})\s*$/.test(l) || !l.trim()) { i++; continue; }
-    const para = []; while (i < lines.length && lines[i].trim() && !/^(```|#{1,6}\s|\s*\||\s*([-*•]|\d+[.)])\s+)/.test(lines[i])) para.push(lines[i++]);
-    out += `<p>${para.map(inline).join("<br>")}</p>`;
+    const para = []; while (i < lines.length && lines[i].trim() && !(para.length && CHECK_RE.test(lines[i])) && !/^(```|#{1,6}\s|\s*\||\s*([-*•]|\d+[.)])\s+)/.test(lines[i])) para.push(lines[i++]);
+    const lead = !out && para.length === 1 && para[0].length <= 160;   // the outcome, in one line
+    out += `<p${lead ? ' class="lead"' : ""}>${para.map(inline).join("<br>")}</p>`;
   }
   return out;
 }
 
 // ---------------------------------------------------------------- tabs
+function showView(v) {
+  for (const x of ["main", "sched", "hist", "set"]) { $("#view-" + x).classList.toggle("hidden", x !== v); const b = $("#tab-" + x); b.classList.toggle("active", x === v); if (x === v) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); }
+}
 for (const v of ["main", "sched", "hist", "set"]) $("#tab-" + v).onclick = () => {
-  for (const x of ["main", "sched", "hist", "set"]) { $("#view-" + x).classList.toggle("hidden", x !== v); $("#tab-" + x).classList.toggle("active", x === v); }
+  showView(v);
   if (v === "hist") loadHistory(); if (v === "set") renderSettings(); if (v === "sched") loadSchedules();
 };
 
@@ -113,7 +128,7 @@ async function trackTask(id) {
     tasks.set(id, t); renderTask(t); } catch { }
 }
 // scheduled runs start on their own: pick them up in the Agent feed
-setInterval(async () => { try { for (const r of (await api("/tasks")).slice(0, 5)) if (!tasks.has(r.id) && !["Completed", "Failed", "Cancelled", "Incomplete"].includes(r.state)) trackTask(r.id); } catch { } }, 5000);
+setInterval(async () => { try { const all = await api("/tasks"); loadRecentList(all); for (const r of all.slice(0, 5)) if (!tasks.has(r.id) && !["Completed", "Failed", "Cancelled", "Incomplete"].includes(r.state)) trackTask(r.id); } catch { } }, 5000);
 
 // ---------------------------------------------------------------- status + setup wizard
 let updateDismissed = "";
@@ -160,8 +175,9 @@ async function loadDevices() {
   if (devices.some(d => d.id === cur)) sel.value = cur;
   const d = devices.find(x => x.id === sel.value);
   const p = $("#devstate"); p.textContent = d ? (d.online ? "online" : "offline") : "…"; p.className = "pill " + (d && d.online ? "on" : "off");
+  $("#pcname").textContent = d ? d.name : "This PC"; $("#devdot").className = "sdot " + (d && d.online ? "on" : "off"); $("#devdot").title = p.textContent;
 }
-$("#device").onchange = () => { loadDevices(); winlog.length = 0; renderWinlog(); };
+$("#device").onchange = () => { loadDevices(); winlog.length = 0; renderWinlog(); syncWork(); };
 async function loadModelSwitch() {
   try {
     const st = await api("/status"); const sel = $("#llm");
@@ -244,7 +260,7 @@ function buildItems(t) {
       case "approval_approved": items.push({ k: "note", cls: "good", text: "✓ You approved" }); break;
       case "approval_rejected": items.push({ k: "note", cls: "bad", text: "✗ You rejected" }); break;
       case "question_approved": items.push({ k: "note", text: `↳ You answered: “${short(d.answer, 80)}”` }); break;
-      case "authorization_granted": items.push({ k: "note", cls: "good", text: "Authorization granted — folder limits lifted, no approval prompts for this task" }); break;
+      case "authorization_granted": items.push({ k: "note", cls: "good", text: "Full access for this task: any folder, no approval prompts" }); break;
       case "task_pre_approved": items.push({ k: "note", cls: "good", text: "Pre-approved: actions in this task run without prompts" }); break;
       case "task_cancelled": items.push({ k: "note", cls: "bad", text: "Stopped" }); break;
       case "scheduled_run": items.push({ k: "note", cls: "good", text: `Scheduled run — may send without asking to: ${(d.allowed || []).join(", ") || "nobody"}` }); break;
@@ -256,13 +272,20 @@ function buildItems(t) {
 const fmtDur = sec => { sec = Math.max(0, Math.round(sec)); const m = Math.floor(sec / 60), s2 = sec % 60; return m ? `${m}m ${String(s2).padStart(2, "0")}s` : `${s2}s`; };
 const nowSec = () => Date.now() / 1000;
 
+// keep the conversation in time order, also when an older task is opened from the list
+function placeTask(t) {
+  t.away = false;
+  const after = [...tasks.values()].filter(x => x !== t && x.el && x.el.isConnected && (x.created || 0) > (t.created || 0)).sort((a, b) => a.created - b.created)[0];
+  $("#tasks-feed").insertBefore(t.el, after ? after.el : null); $("#empty-hint").classList.add("hidden");
+  $("#conv-title").textContent = short(t.instruction, 90);
+}
 function renderTask(t) {
   if (!t.el) {
     t.el = document.createElement("div"); t.el.className = "task"; t.el.id = "task-" + t.id;
     t.el.innerHTML = `<div class="u"></div><div class="meta"></div><div class="worklog"><button class="wl-head" type="button"></button><div class="steps"></div></div><div class="aps"></div><div class="fin"></div>`;
     t.el.querySelector(".u").textContent = t.instruction;
     t.el.querySelector(".wl-head").onclick = () => { t.open = !t.open; t.showAll = t.open; renderTask(t); };
-    $("#tasks-feed").appendChild(t.el); $("#empty-hint").classList.add("hidden");
+    placeTask(t);
   }
   const running = !["Completed", "Failed", "Cancelled", "Incomplete"].includes(t.state);
   t.el.querySelector(".meta").textContent = `${t.device || ""}${t.remote ? " (remote)" : ""} · ${new Date((t.created || nowSec()) * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
@@ -304,15 +327,20 @@ function renderTask(t) {
   const fh = t.state === "Completed" ? `<div class="final"><div class="who">${IC("circle-check")}RAM AI</div>${md(t.result)}</div>`
     : t.state === "Incomplete" ? `<div class="final err"><div class="who">${IC("triangle-alert")}Not fully done</div>${md(t.result || t.error || "")}</div>`
     : t.state === "Failed" ? `<div class="final err">${esc(t.error || "Failed")}</div>` : t.state === "Cancelled" ? `<div class="final err">${esc(t.error || "Stopped.")}</div>` : "";
-  if (fin._h !== fh) { fin.innerHTML = fh; fin._h = fh; if (fh && t._wasRunning) { t.open = false; renderTask(t); } }
+  if (fin._h !== fh) { fin.innerHTML = fh; fin._h = fh; wireAnswer(fin); loadRecentList(); if (fh && t._wasRunning) { t.open = false; renderTask(t); } }
   t._wasRunning = running;
   const cur = [...items].reverse().find(x => x.k === "step" && x.st === "run");
   if (running) setCaption(cur ? stepLabel(cur.tool, cur.args) + "…" : t.thinking_since ? "Thinking…" : t.state === "Awaiting approval" ? "Waiting for your approval" : "");
-  $("#stop").classList.toggle("idle", !activeTasks().length);
+  syncWork();
   scrollDown();
 }
 
 // approvals: rendered in the owning task (or at the top) and only rebuilt when they change, so typed answers survive
+const ASKS = { send_email: ["Send this mail?", "Send mail"], send_email_draft: ["Send this mail?", "Send mail"],
+  whatsapp_send_message: ["Send this WhatsApp message?", "Send message"], whatsapp_send_prepared: ["Send this WhatsApp message?", "Send message"], whatsapp_send_extract: ["Send this WhatsApp message?", "Send message"],
+  delete_file: ["Delete this file?", "Delete"], move_files: ["Move these files?", "Move files"], run_command: ["Run this command?", "Run it"], run_python: ["Run this script?", "Run it"],
+  install_package: ["Install this?", "Install"], control_session: ["Let RAM AI use the mouse and keyboard?", "Allow for this task"], schedule_delete: ["Delete this schedule?", "Delete schedule"] };
+const askFor = tool => ASKS[tool] || ["Approve this action?", "Approve"];
 let apKey = "";
 function renderApprovals(list, remote) {
   const key = JSON.stringify(list.map(a => [a.id, a.summary])) + (remote ? remote.id : "");
@@ -321,16 +349,22 @@ function renderApprovals(list, remote) {
   for (const a of list) {
     const el = document.createElement("div"); el.className = "ap"; el.dataset.id = a.id;
     const canAll = a.kind !== "question" && !["pair_device", "remember"].includes(a.tool);
-    el.innerHTML = `<div class="tag">${a.kind === "question" ? IC("message-circle-question") + "Question for you" : IC("shield-alert") + "Approval needed"}${remote ? " · on " + esc(remote.name) : ""}</div>
-      <pre>${esc(a.summary)}</pre>${a.kind === "question" ? '<input class="ans" placeholder="Type your answer… (you can also say “authorization granted”)">' : ""}
-      <div class="row">${a.kind === "question" ? '<button data-d="approve">Answer</button>' : '<button data-d="approve">Approve</button>'}
-      <button class="ghost" data-d="reject">${a.kind === "question" ? "Skip" : "Reject"}</button>
-      ${canAll ? '<button class="ghost" data-d="approve" data-s="task">Approve all for this task</button>' : ""}</div>`;
+    const [ask, yes] = a.kind === "question" ? ["Question for you", "Answer"] : askFor(a.tool);
+    const final = /Reversible: NO/.test(a.summary), canChange = a.kind !== "question" && a.risk === "high" && !["pair_device", "schedule_delete"].includes(a.tool);
+    el.innerHTML = `<div class="tag" role="alert">${IC(a.kind === "question" ? "message-circle-question" : "shield-alert")}${esc(ask)}${remote ? " · on " + esc(remote.name) : ""}</div>
+      ${final ? '<p class="warnline">This can’t be undone.</p>' : ""}
+      <pre>${esc(a.summary)}</pre>${a.kind === "question" ? '<input class="ans" aria-label="Your answer" placeholder="Type your answer">' : ""}
+      <div class="row decide">${a.kind === "question" ? '<button data-d="approve">Answer</button>' : `<button data-d="approve">${esc(yes)}</button>`}
+      <button class="ghost" data-d="reject">${a.kind === "question" ? "Skip" : "Don’t do it"}</button>
+      ${canAll ? '<button class="ghost" data-d="approve" data-s="task">Approve all for this task</button>' : ""}</div>
+      ${canChange ? '<div class="row change"><input class="chg" aria-label="What should change" placeholder="Change something first, e.g. copy the stores team"><button class="ghost" data-d="reject" data-s="change">Ask for this change</button></div>' : ""}`;
     const host = document.querySelector(`#task-${CSS.escape(a.task_id || "")} .aps`) || $("#ap-misc");
     host.appendChild(el);
+    el.querySelector(".chg")?.addEventListener("keydown", e => { if (e.key === "Enter") el.querySelector('[data-s="change"]').click(); });
     el.querySelector(".ans")?.addEventListener("keydown", e => { if (e.key === "Enter") el.querySelector('[data-d="approve"]').click(); });
     el.querySelectorAll("button").forEach(b => b.onclick = async () => {
-      const body = { decision: b.dataset.d, answer: el.querySelector(".ans")?.value, scope: b.dataset.s || "once" };
+      const body = { decision: b.dataset.d, answer: b.dataset.s === "change" ? el.querySelector(".chg").value : el.querySelector(".ans")?.value, scope: b.dataset.s || "once" };
+      if (body.scope === "change" && !body.answer.trim()) { toast("Type what should change first"); el.querySelector(".chg").focus(); return; }
       if (el.querySelector(".ans") && b.dataset.d === "approve" && !body.answer.trim()) { toast("Type an answer first"); return; }
       if (body.scope === "task" && !confirm("Approve this action AND every remaining action in this task without asking again?")) return;
       try {
@@ -344,15 +378,83 @@ function renderApprovals(list, remote) {
   if (list.length) scrollDown();
 }
 
+// ---------------------------------------------------------------- what this ONE task may do without asking
+const MODES = [["ask", "Ask before sending", "Reads freely in your allowed folders. Stops before it sends, deletes or overwrites."],
+  ["pre", "Pre-approved, this task only", "Runs without asking, in your allowed folders."],
+  ["full", "Full access, this task only", "Runs without asking, in any folder. Password stores and Windows folders stay blocked."]];
+const PHRASE_RE = /authori[sz]ation\s+(is\s+)?(granted|given|approved)|permission\s+(is\s+)?granted|do\s+it\s+without\s+asking|full\s+access\s+granted|i\s+(hereby\s+)?authori[sz]e\b/i;
+let mode = "ask", phraseSeen = "";
+function setMode(m) {
+  mode = m; $("#mode-name").textContent = MODES.find(x => x[0] === m)[1]; $("#mode").classList.toggle("loose", m !== "ask");
+  $("#mode-menu").innerHTML = MODES.map(x => `<button type="button" data-m="${x[0]}" aria-pressed="${x[0] === m}"><b>${x[1]}</b><span>${x[2]}</span></button>`).join("");
+  $("#mode-menu").querySelectorAll("button").forEach(b => b.onclick = () => { setMode(b.dataset.m); openModes(false); $("#instr").focus(); });
+}
+function openModes(on) { $("#mode-menu").hidden = !on; $("#mode").setAttribute("aria-expanded", String(on)); }
+setMode("ask");
+$("#mode").onclick = () => openModes($("#mode-menu").hidden);
+document.addEventListener("pointerdown", e => { if (!e.target.closest("#mode-menu, #mode")) openModes(false); });
+$("#form").addEventListener("keydown", e => { if (e.key === "Escape" && !$("#mode-menu").hidden) { openModes(false); $("#mode").focus(); } });
+$("#folders").onclick = async () => { showView("set"); await renderSettings(); $("#set-folders")?.scrollIntoView({ block: "start" }); };
+
+// buttons inside an answer: next steps fill the task box (you still press Send), tables can be saved
+function ask(text) { $("#instr").value = text; $("#instr").focus(); }
+function wireAnswer(root) {
+  root.querySelectorAll(".act").forEach(b => b.onclick = () => ask(b.dataset.ask));
+  root.querySelectorAll(".csv").forEach(b => b.onclick = () => {
+    const cell = c => { let v = c.textContent.trim(); if (/^[=+\-@]/.test(v) && !/^[+-]?[\d.,]+%?$/.test(v)) v = "'" + v; return `"${v.replace(/"/g, '""')}"`; };   // never a live formula
+    const csv = [...b.closest(".tbl").querySelectorAll("tr")].map(r => [...r.children].map(cell).join(",")).join("\r\n");
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv" })); a.download = "ram-ai-table.csv"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  });
+}
+
+// ---------------------------------------------------------------- window layout: live screen only while there is something to watch
+let peek = false, panel = true;
+try { panel = localStorage.getItem("ramai-panel") !== "off"; } catch { }
+function syncWork() {
+  const act = activeTasks(), busy = act.length > 0, t = act[act.length - 1], held = $("#takectl").classList.contains("on");
+  document.body.classList.toggle("working", busy); document.body.classList.toggle("watching", busy || peek || !!remoteSel());
+  document.body.classList.toggle("nopanel", !panel);
+  $("#stop").hidden = !busy; $("#takectl").hidden = !busy && !held; $("#nowbar").hidden = !busy; $("#conv-title").hidden = busy;
+  if (busy) $("#now-text").textContent = (t.state === "Awaiting approval" ? "Waiting for you" : "Working") + " · " + short(t.instruction, 70);
+  $("#pcbtn").setAttribute("aria-expanded", String(panel)); $("#peek").setAttribute("aria-pressed", String(peek)); $("#peek span").textContent = peek ? "Hide the screen" : "Show the screen now";
+}
+$("#pcbtn").onclick = () => { panel = !panel; try { localStorage.setItem("ramai-panel", panel ? "on" : "off"); } catch { } syncWork(); };
+$("#peek").onclick = () => { peek = !peek; syncWork(); };
+$("#newtask").onclick = () => {
+  showView("main");
+  for (const t of tasks.values()) if (DONE.includes(t.state) && t.el) { t.el.remove(); t.away = true; }
+  if (!activeTasks().length) { $("#empty-hint").classList.remove("hidden"); $("#conv-title").textContent = "New task"; }
+  $("#ap-misc").querySelectorAll(".final").forEach(x => x.remove());
+  setMode("ask"); $("#instr").focus();
+};
+const STATE_TXT = { Completed: "Done", Incomplete: "Not fully done", Failed: "Failed", Cancelled: "Stopped", "Awaiting approval": "Waiting for you" };
+function checks(res) { const l = String(res || "").split("\n"), i = l.findIndex(x => CHECK_RE.test(x)); if (i < 0) return 0; let n = 0; for (const x of l.slice(i + 1)) { if (/^\s*([-*•]|\d+[.)])\s+/.test(x)) n++; else if (x.trim() || n) break; } return n; }
+let recentKey = "";
+async function loadRecentList(list) {
+  try { list = (list || await api("/tasks")).slice(0, 12); } catch { return; }
+  const key = JSON.stringify(list.map(t => [t.id, t.state])); if (key === recentKey) return; recentKey = key;
+  $("#recent").innerHTML = list.map(t => { const n = t.state === "Completed" ? checks(t.result) : 0, s = STATE_TXT[t.state] || "Working";
+    return `<button type="button" class="rec ${n || ["Incomplete", "Awaiting approval"].includes(t.state) ? "warn" : ""}" data-id="${esc(t.id)}" title="${esc(short(t.instruction, 300))}"><span class="rt">${esc(short(t.instruction.replace(/\s+/g, " "), 60))}</span><span class="rs">${s}${n ? `, ${n} to check` : ""}</span></button>`; }).join("") || '<p class="rs none">Your tasks will be listed here.</p>';
+  $("#recent").querySelectorAll(".rec").forEach(b => b.onclick = async () => {
+    showView("main"); await trackTask(b.dataset.id); const t = tasks.get(b.dataset.id); if (!t) return;
+    if (t.away || !t.el.isConnected) placeTask(t); $("#conv-title").textContent = short(t.instruction, 90);
+    followBottom = false; t.el.scrollIntoView({ block: "start" });
+  });
+}
+
 // ---------------------------------------------------------------- sending tasks
 $("#form").onsubmit = async e => {
   e.preventDefault();
   const ins = $("#instr").value.trim(); if (!ins) return;
   const rd = remoteSel();
   if (rd && !rd.online) { toast("That computer is offline. The task was NOT queued."); return; }
+  if (mode === "ask" && PHRASE_RE.test(ins) && phraseSeen !== ins) {   // pasted text can contain these words, so they do nothing here
+    phraseSeen = ins; openModes(true); toast("Words in the task no longer lift limits. Pick Full access here if you want that, then press Send.", 8000); return;
+  }
   $("#instr").value = ""; followBottom = true;
   try {
-    const r = await api("/tasks", "POST", { instruction: ins, device_id: rd ? rd.id : undefined, pre_approve: $("#preapp").checked });
+    const r = await api("/tasks", "POST", { instruction: ins, device_id: rd ? rd.id : undefined, pre_approve: mode === "pre", full_access: mode === "full", allow_phrase: false });
+    setMode("ask");   // a permission covers one task only
     const t = { id: r.task_id, instruction: ins, device: r.device, remote: rd || null, events: [], lastId: 0, state: "Planning", created: Date.now() / 1000 };
     tasks.set(t.id, t); renderTask(t);
   } catch (e) { $("#instr").value = ins; toast(e.message, 5000); }
@@ -369,6 +471,7 @@ async function pollTakeover() {
       : "Take control is on: RAM AI will pause before its next screen action. Press Resume when you're done.";
     bar.hidden = false;
   } else bar.hidden = true;
+  syncWork();
 }
 async function setTakeover(on) { try { await api("/takeover", "POST", { on }); } catch (e) { toast(e.message); } pollTakeover(); }
 $("#takectl").onclick = () => setTakeover(!$("#takectl").classList.contains("on"));
@@ -440,7 +543,7 @@ document.addEventListener("keydown", e => { if (e.ctrlKey && !e.altKey && (e.key
 document.addEventListener("keyup", e => { if (voice.via === "key" && voice.held && (e.key === "m" || e.key === "M" || e.key === "Control")) endHold(); });
 window.addEventListener("blur", () => endHold());
 $("#instr").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#form").requestSubmit(); } });
-document.querySelectorAll(".hint-row").forEach(h => h.onclick = () => { $("#instr").value = h.dataset.q; $("#instr").focus(); });
+document.querySelectorAll(".hint-row").forEach(h => h.onclick = () => { if (h.dataset.mode) setMode(h.dataset.mode); ask(h.dataset.q); });
 $("#stop").onclick = async () => {
   try {
     await api("/stop", "POST");
@@ -449,7 +552,8 @@ $("#stop").onclick = async () => {
   toast("Stopped.");
 };
 
-const activeTasks = () => [...tasks.values()].filter(t => !["Completed", "Failed", "Cancelled", "Incomplete"].includes(t.state));
+const DONE = ["Completed", "Failed", "Cancelled", "Incomplete"];
+const activeTasks = () => [...tasks.values()].filter(t => !DONE.includes(t.state));
 
 async function pollTasks() {
   for (const t of activeTasks()) {
@@ -511,12 +615,12 @@ function onNewEvents(evs) {
   }
 }
 function renderWinlog() {
-  $("#winlog").innerHTML = winlog.length ? '<span class="lab">Windows:</span>' + winlog.map(w => `<span class="w" title="${esc(w.t)}"><b>${esc(short(w.t, 34))}</b> · ${w.at}</span>`).join("") : '<span class="lab">Window changes will appear here</span>';
+  $("#winlog").innerHTML = winlog.length ? '<span class="lab">Windows:</span>' + winlog.map(w => `<span class="w" title="${esc(w.t)}"><b>${esc(short(w.t, 34))}</b> ${w.at}</span>`).join("") : '<span class="lab">Window changes will appear here</span>';
 }
 let lastUrl = null;
 async function screenLoop() {
   for (;;) {
-    const on = $("#live-on").checked && !$("#view-main").classList.contains("hidden") && !document.hidden;
+    const on = $("#live-on").checked && !document.hidden && $("#screen-wrap").offsetParent !== null;
     const busy = activeTasks().length > 0;
     if (on) {
       try {
@@ -583,11 +687,11 @@ async function renderSettings() {
   const tg = await api("/telegram").catch(() => ({}));
   el.innerHTML = `
   <section><h3>AI model (reasoning)</h3>
-    <p class="muted">Pick which AI plans and runs your tasks. You can switch any time here or from the header. Keys are stored encrypted on this PC (Windows DPAPI).</p>
+    <p class="muted">Pick which AI plans and runs your tasks. You can switch any time here or in the computer panel of the Agent page. Keys are stored encrypted on this PC (Windows DPAPI).</p>
     ${s.llm_providers.map(p => `<div class="prov ${p.active ? "on" : ""}" data-p="${esc(p.id)}">
       <div class="row"><b>${esc(p.label)}</b>${p.active ? '<span class="pill on">in use</span>' : ""}<span class="muted">${p.ready ? "ready" : (p.needs_key && !p.key_set ? "needs API key" : "not set up")}</span></div>
       ${p.id === "custom" ? `<div class="row"><input class="p-label" placeholder="Name shown in the app" value="${esc(s.custom_label)}"></div>` : ""}
-      <div class="row"><input class="p-url" placeholder="Base URL (OpenAI-compatible)" value="${esc(p.base_url)}"><input class="p-model" list="ml-${esc(p.id)}" title="One model, or several separated by commas: the first is used, switch between them at the top" placeholder="Model, e.g. ${p.id === "openai" ? "gpt-6-luna" : p.id === "deepseek" ? "deepseek-flash, deepseek-v4-pro" : p.id === "sarvam" ? "deepseekv4.1-flash-1017" : "model"} (several: comma-separated)" value="${esc(p.models_text || p.model)}"><datalist id="ml-${esc(p.id)}"></datalist></div>
+      <div class="row"><input class="p-url" placeholder="Base URL (OpenAI-compatible)" value="${esc(p.base_url)}"><input class="p-model" list="ml-${esc(p.id)}" title="One model, or several separated by commas: the first is used, switch between them in the computer panel" placeholder="Model, e.g. ${p.id === "openai" ? "gpt-6-luna" : p.id === "deepseek" ? "deepseek-flash, deepseek-v4-pro" : p.id === "sarvam" ? "deepseekv4.1-flash-1017" : "model"} (several: comma-separated)" value="${esc(p.models_text || p.model)}"><datalist id="ml-${esc(p.id)}"></datalist></div>
       <div class="row"><input class="p-key" type="password" placeholder="${p.key_set ? "•••••• key saved (type a new one to replace)" : (p.needs_key ? "API key" : "API key (optional)")}">
         <button class="p-save">Save</button><button class="ghost p-test">Test &amp; list models</button><button class="ghost p-use">Use this</button>${p.key_set ? '<button class="ghost p-del">Delete key</button>' : ""}</div>
       <div class="msg p-out"></div></div>`).join("")}
@@ -608,8 +712,8 @@ async function renderSettings() {
   <section><h3>Capabilities</h3>
     <div class="row"><span>Web search &amp; reading web pages</span><label class="inline"><input type="checkbox" id="c-web" ${s.web_access !== false ? "checked" : ""}> enabled</label></div>
     <div class="row"><span>Read my Desktop, Documents, Downloads and OneDrive (read-only)</span><button id="c-quick">Grant read access</button></div>
-    <p class="muted">Sending, deleting and overwriting always ask first — unless you say “authorization granted” for a task. Memory is saved automatically and listed below.</p></section>
-  <section><h3>Folders RAM AI may access</h3>
+    <p class="muted">Sending, deleting and overwriting always ask first, unless you pick another permission under the task box. That choice covers one task and then switches back. Memory is saved automatically and listed below.</p></section>
+  <section id="set-folders"><h3>Folders RAM AI may access</h3>
     <p class="muted">Read-only unless write is ticked. System folders, browser profiles and credential stores are always blocked. Output folder (always writable): ${esc(s.output_dir)}</p>
     <div id="roots">${s.roots.map(r => `<div class="row"><span>${esc(r.path)} — ${r.write ? "read/write" : "read-only"}</span><button class="ghost" data-rm="${esc(r.path)}">Remove</button></div>`).join("")}</div>
     <div class="row"><input id="r-path" placeholder="C:\\Users\\you\\Documents\\Quotes"><button class="ghost" id="r-pick">Browse…</button><label class="inline"><input type="checkbox" id="r-w"> write</label><button id="r-add">Add</button></div></section>
@@ -664,7 +768,7 @@ async function renderSettings() {
       if (!r.ok) { msg(false, r.error); return; }
       q("datalist").innerHTML = r.models.map(m => `<option value="${esc(m)}">`).join("");
       if (!q(".p-model").value && r.models.length) q(".p-model").value = r.models[0];
-      msg(true, `Connected. ${r.models.length} model(s) available${r.hint ? " — " + r.hint : ""}. Pick one in the model box (or list several, comma-separated, to switch between them at the top), then Save / Use this.`);
+      msg(true, `Connected. ${r.models.length} model(s) available${r.hint ? " — " + r.hint : ""}. Pick one in the model box (or list several, comma-separated, to switch between them in the computer panel), then Save / Use this.`);
     });
     q(".p-use").onclick = guard(async () => { await save(); const r = await api("/llm/select", "POST", { provider: pid, model: q(".p-model").value.trim() }); toast(r.ready ? "Now using " + pid + " · " + r.model : "Selected, but not ready yet (key/model missing)"); renderSettings(); loadModelSwitch(); });
     if (q(".p-del")) q(".p-del").onclick = guard(async () => { await api("/secrets/" + secretOf[pid], "DELETE"); renderSettings(); loadModelSwitch(); });
@@ -721,11 +825,11 @@ async function renderSettings() {
 }
 
 
-async function boot() { await loadStatus(); await loadDevices(); loadModelSwitch(); await loadRecent(); }
+async function boot() { syncWork(); await loadStatus(); await loadDevices(); loadModelSwitch(); await loadRecent(); loadRecentList(); syncWork(); }
 boot().then(() => { screenLoop(); });
 (function loop() { Promise.all([pollTasks(), pollApprovals()]).finally(() => setTimeout(loop, activeTasks().length ? 450 : 1500)); })();
 setInterval(loadDevices, 15000); setInterval(loadStatus, 10000);
-setInterval(() => { for (const t of activeTasks()) renderTask(t); }, 1000);
+setInterval(() => { for (const t of activeTasks()) renderTask(t); syncWork(); }, 1000);
 
 // ---------------------------------------------------------------- light / dark colours (remembered on this PC)
 (function themeChooser() {

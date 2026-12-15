@@ -6,55 +6,36 @@
 <title>RAM AI</title>
 <meta name="description" content="RAM AI, a desktop agent that works in your Windows apps and asks before it sends, deletes or overwrites.">
 <script>try { var t = localStorage.getItem("ramai-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}</script>
-<link rel="stylesheet" href="style.css?v=17">
+<link rel="stylesheet" href="style.css?v=18">
 </head>
 <body>
-<header>
-  <div class="brand"><span class="logo">◆</span> RAM AI <span id="ver" class="ver" title="RAM AI version (update: ramai update)"></span></div>
-  <span class="hd" title="Which computer the agent works on"><svg class="i" aria-hidden="true"><use href="icons.svg#monitor"/></svg></span>
-  <select id="device" title="Which computer the agent works on"></select>
-  <span id="devstate" class="pill">…</span>
-  <span class="hd" title="AI model"><svg class="i" aria-hidden="true"><use href="icons.svg#sparkles"/></svg></span>
-  <select id="llm" title="Switch the AI model"></select>
-  <span class="spacer"></span>
-  <span class="hd" title="Light or dark colours"><svg class="i" aria-hidden="true"><use href="icons.svg#sun-moon"/></svg></span>
-  <select id="theme" title="Light or dark colours" aria-label="Colour mode"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select>
-  <button id="takectl" class="ghost" title="Pause the agent so you can fix something on the screen yourself (Ctrl+Alt+P). It continues when you press Resume."><svg class="i" aria-hidden="true"><use href="icons.svg#hand"/></svg>Take control</button>
-  <button id="stop" class="danger" title="Emergency stop (Ctrl+Alt+Q)"><svg class="i" aria-hidden="true"><use href="icons.svg#octagon-x"/></svg>Stop</button>
-  <nav>
-    <button id="tab-main" class="tab active"><svg class="i" aria-hidden="true"><use href="icons.svg#bot"/></svg>Agent</button>
-    <button id="tab-sched" class="tab"><svg class="i" aria-hidden="true"><use href="icons.svg#calendar-clock"/></svg>Schedules</button>
-    <button id="tab-hist" class="tab"><svg class="i" aria-hidden="true"><use href="icons.svg#history"/></svg>History</button>
-    <button id="tab-set" class="tab"><svg class="i" aria-hidden="true"><use href="icons.svg#settings"/></svg>Settings</button>
+<aside id="side">
+  <div class="brand"><span class="logo">◆</span><span>RAM AI</span></div>
+  <button id="newtask" type="button" aria-label="New task" title="Clear the conversation and start something new"><svg class="i" aria-hidden="true"><use href="icons.svg#plus"/></svg>New task</button>
+  <nav aria-label="Main">
+    <button id="tab-main" class="tab active" title="Agent" aria-label="Agent"><svg class="i" aria-hidden="true"><use href="icons.svg#bot"/></svg><span>Agent</span></button>
+    <button id="tab-sched" class="tab" title="Schedules" aria-label="Schedules"><svg class="i" aria-hidden="true"><use href="icons.svg#calendar-clock"/></svg><span>Schedules</span></button>
+    <button id="tab-hist" class="tab" title="History" aria-label="History"><svg class="i" aria-hidden="true"><use href="icons.svg#history"/></svg><span>History</span></button>
+    <button id="tab-set" class="tab" title="Settings" aria-label="Settings"><svg class="i" aria-hidden="true"><use href="icons.svg#settings"/></svg><span>Settings</span></button>
   </nav>
-</header>
+  <div id="recent-wrap"><div class="side-lab">Recent</div><div id="recent"></div></div>
+  <span id="ver" class="ver" title="RAM AI version (update: ramai update)"></span>
+</aside>
+
+<div id="app">
 <div id="update-bar" class="hidden"><svg class="i" aria-hidden="true"><use href="icons.svg#download"/></svg><span id="update-text"></span><button id="update-now"><svg class="i" aria-hidden="true"><use href="icons.svg#download"/></svg>Update now</button><button id="update-later" class="ghost">Later</button></div>
 
 <main id="view-main" class="split">
-  <!-- LEFT: what the agent is doing on the computer -->
-  <section id="screen-pane">
-    <div class="pane-bar">
-      <svg class="i" aria-hidden="true"><use href="icons.svg#eye"/></svg>
-      <span id="live-dot" class="dot idle"></span>
-      <span id="live-status">Idle</span>
-      <span id="win-chip" class="chip" title="Window in front">None</span>
-      <span class="spacer"></span>
-      <select id="view-mode" title="What to show"><option value="agent" selected>Agent’s window</option><option value="screen">Full screen</option></select>
-      <label class="tog"><input type="checkbox" id="live-on" checked> Live</label>
-      <select id="fps" title="Refresh speed"><option value="400">Fast</option><option value="900" selected>Normal</option><option value="2500">Battery saver</option></select>
-    </div>
-    <div id="screen-wrap">
-      <img id="screen" alt="">
-      <div id="cursor" class="hidden"></div>
-      <div id="ripples"></div>
-      <div id="action-cap" class="hidden"></div>
-      <div id="screen-empty">Live view is starting…</div>
-    </div>
-    <div id="winlog" title="Recent window changes"></div>
-  </section>
-
-  <!-- RIGHT: what the agent is thinking, steps, approvals, chat -->
+  <!-- the conversation: requests, steps, approvals, answers -->
   <section id="work-pane">
+    <div id="conv-head">
+      <div id="conv-title">New task</div>
+      <div id="nowbar" hidden><span class="spin"></span><span id="now-text" role="status"></span></div>
+      <span class="spacer"></span>
+      <button id="takectl" class="ghost" title="Pause the agent so you can fix something on the screen yourself (Ctrl+Alt+P). It continues when you press Resume."><svg class="i" aria-hidden="true"><use href="icons.svg#hand"/></svg>Take control</button>
+      <button id="stop" class="danger" title="Emergency stop (Ctrl+Alt+Q)"><svg class="i" aria-hidden="true"><use href="icons.svg#octagon-x"/></svg>Stop</button>
+      <button id="pcbtn" class="ghost" type="button" aria-expanded="true" title="Show or hide the computer panel"><span id="devdot" class="sdot"></span><span id="pcname">This PC</span></button>
+    </div>
     <div id="timeline">
       <div id="ap-misc"></div>
       <div id="tasks-feed"></div>
@@ -62,23 +43,54 @@
         <div class="hint-logo">◆</div>
         <div class="hint-title">What should I do on this PC?</div>
         <div class="hint-sub">I work in your apps (Outlook, WhatsApp, Excel, files) and show every step. Anything that sends, deletes or overwrites waits for your OK.</div>
-        <div class="hint-row" data-q="Check all mails received today and give me a summary of each body with sender and receiver names"><svg class="i" aria-hidden="true"><use href="icons.svg#mail"/></svg>Summarise today’s mail</div>
-        <div class="hint-row" data-q="Send a WhatsApp message to Ravi: The meeting is moved to 11 AM"><svg class="i" aria-hidden="true"><use href="icons.svg#message-circle"/></svg>WhatsApp a colleague a quick message</div>
-        <div class="hint-row" data-q="Find the latest email about price quotations and summarise it"><svg class="i" aria-hidden="true"><use href="icons.svg#file-text"/></svg>Summarise the latest quotation email</div>
-        <div class="hint-row" data-q="List the files on my Desktop. Authorization granted."><svg class="i" aria-hidden="true"><use href="icons.svg#folder-open"/></svg>List the files on my Desktop</div>
+        <button type="button" class="hint-row" data-q="Check all mails received today and give me a summary of each body with sender and receiver names"><svg class="i" aria-hidden="true"><use href="icons.svg#mail"/></svg>Summarise today’s mail</button>
+        <button type="button" class="hint-row" data-q="Send a WhatsApp message to Ravi: The meeting is moved to 11 AM"><svg class="i" aria-hidden="true"><use href="icons.svg#message-circle"/></svg>WhatsApp a colleague a quick message</button>
+        <button type="button" class="hint-row" data-q="Find the latest email about price quotations and summarise it"><svg class="i" aria-hidden="true"><use href="icons.svg#file-text"/></svg>Summarise the latest quotation email</button>
+        <button type="button" class="hint-row" data-q="List the files on my Desktop" data-mode="full"><svg class="i" aria-hidden="true"><use href="icons.svg#folder-open"/></svg>List the files on my Desktop</button>
       </div>
     </div>
     <div id="tkbar" class="tkbar" hidden><span class="tki"><svg class="i" aria-hidden="true"><use href="icons.svg#hand"/></svg></span><span id="tkmsg"></span><span class="spacer"></span><button id="tkresume">Resume now</button></div>
     <form id="form">
-      <textarea id="instr" rows="2" placeholder="Ask RAM AI to do something…  (Enter to send, Shift+Enter for a new line)"></textarea>
+      <label class="sr" for="instr">Your task for RAM AI</label>
+      <textarea id="instr" rows="2" placeholder="Give RAM AI a task or ask a follow-up"></textarea>
       <div class="form-row">
-        <label class="tog" title="Every approval needed during THIS task is granted automatically (logged in History). The Stop button still works."><input type="checkbox" id="preapp"> <svg class="i" aria-hidden="true"><use href="icons.svg#shield-check"/></svg>Pre-approve</label>
-        <span class="muted small">Say “authorization granted” to lift folder limits for a task</span>
+        <button type="button" id="mode" class="ghost" aria-haspopup="true" aria-expanded="false" aria-controls="mode-menu"><svg class="i" aria-hidden="true"><use href="icons.svg#shield-check"/></svg><span id="mode-name"></span><svg class="i" aria-hidden="true"><use href="icons.svg#chevron-down"/></svg></button>
+        <button type="button" id="folders" class="ghost" title="Which folders RAM AI may read or change"><svg class="i" aria-hidden="true"><use href="icons.svg#folder-open"/></svg><span>Folder access</span></button>
         <span class="spacer"></span>
         <button type="button" id="mic" title="HOLD to speak your task (or hold Ctrl+M); let go to send" aria-label="Hold to speak"><svg class="i" aria-hidden="true"><use href="icons.svg#mic"/></svg></button>
         <button type="submit" id="send"><svg class="i" aria-hidden="true"><use href="icons.svg#send-horizontal"/></svg>Send</button>
       </div>
+      <div id="mode-menu" hidden></div>
     </form>
+  </section>
+
+  <!-- the computer: small while idle, the live screen while the agent works -->
+  <section id="screen-pane" aria-label="Computer">
+    <div class="pc-top">
+      <div class="pc-row"><label for="device">Computer</label><span id="devstate" class="pill">…</span></div>
+      <select id="device" title="Which computer the agent works on"></select>
+      <label for="llm">AI model</label>
+      <select id="llm" title="Switch the AI model"></select>
+    </div>
+    <div class="pane-bar">
+      <span id="live-dot" class="dot idle"></span>
+      <span id="live-status">Idle</span>
+      <span id="win-chip" class="chip" title="Window in front">None</span>
+      <span class="spacer"></span>
+      <select id="view-mode" title="What to show" aria-label="What to show"><option value="agent" selected>Agent’s window</option><option value="screen">Full screen</option></select>
+      <select id="fps" title="Refresh speed" aria-label="Refresh speed"><option value="400">Fast</option><option value="900" selected>Normal</option><option value="2500">Battery saver</option></select>
+      <label class="tog"><input type="checkbox" id="live-on" checked> Live</label>
+    </div>
+    <div id="screen-wrap">
+      <img id="screen" alt="Live view of the computer">
+      <div id="cursor" class="hidden"></div>
+      <div id="ripples"></div>
+      <div id="action-cap" class="hidden"></div>
+      <div id="screen-empty">Live view is starting…</div>
+    </div>
+    <div id="pc-idle"><p>The live screen opens here when a task starts and closes when it ends.</p></div>
+    <button id="peek" class="ghost" type="button" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="icons.svg#eye"/></svg><span>Show the screen now</span></button>
+    <div id="win-wrap"><div class="side-lab">Recent windows</div><div id="winlog" title="Recent window changes"></div></div>
   </section>
 </main>
 
@@ -109,7 +121,10 @@
   <h3>Audit log</h3><pre id="audit"></pre>
   <button id="clearhist" class="danger"><svg class="i" aria-hidden="true"><use href="icons.svg#trash-2"/></svg>Clear history</button> <button id="export"><svg class="i" aria-hidden="true"><use href="icons.svg#download"/></svg>Export data</button></div></main>
 
-<main id="view-set" class="hidden"><div class="col wide" id="settings"></div></main>
+<main id="view-set" class="hidden"><div class="col wide">
+  <section class="set-look"><h3>Appearance</h3><div class="row"><label for="theme">Colours</label><select id="theme"><option value="auto">Same as Windows</option><option value="light">Light</option><option value="dark">Dark</option></select></div></section>
+  <div id="settings"></div></div></main>
+</div>
 
 <div id="wizard" class="modal hidden"><div class="card">
   <h2>Welcome to RAM AI</h2>
@@ -127,6 +142,6 @@
 </div></div>
 
 <div id="toast"></div>
-<script src="app.js?v=21"></script>
+<script src="app.js?v=22"></script>
 </body>
 </html>

@@ -26,9 +26,12 @@ Anything that sends, deletes, overwrites or runs code waits for your OK.
 - Try a suggestion on the start screen.
 
 ## 3. Everyday use
-- Type a request and press Enter. Left side = what it is doing on screen; right side = its thinking, steps and approvals.
+- Type a request and press Enter. The middle shows its steps, approvals and answer; the live screen opens on the right while it works.
+- Answers start with the outcome. **Needs your check** lists anything to look at; its button fills the task box, and you press Send.
 - **Approve / Reject** cards appear before sending, deleting, overwriting or running code.
-  Tick **Pre-approve** or write **"authorization granted"** to let one task run without prompts.
+  To change a mail or message first, type what to change on the card and press **Ask for this change**.
+- The button under the task box sets what ONE task may do: **Ask before sending** (normal), **Pre-approved**, or **Full access** (any folder).
+  It switches back after each task. Words typed or pasted in the task box no longer lift limits.
 - **Stop** button or **Ctrl+Alt+Q** stops everything immediately.
 - **Schedules** tab: "every weekday at 9:00 do X and email it to Y" — or just ask the agent to schedule it.
 

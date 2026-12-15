@@ -235,18 +235,21 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
             raise HTTPException(400, "Empty instruction")
         if not app.configured():
             raise HTTPException(400, "Finish setup first (device name and a DeepSeek key or local model)")
+        # the app window sends allow_phrase=false: there, only the permission menu can lift limits, never words in the text
+        grants = {"pre_approve": bool(body.get("pre_approve")), "full_access": bool(body.get("full_access")),
+                  "allow_grant": bool(body.get("allow_phrase", True))}
         peer_id = body.get("device_id")
         if peer_id and peer_id != app.settings.get("device_id"):
             peer = next((p for p in app.settings.get("peers", []) if p["id"] == peer_id), None)
             if not peer:
                 raise HTTPException(404, "Unknown device")
             try:
-                r = await peer_call(app, peer, "submit_task", {"instruction": ins, "pre_approve": bool(body.get("pre_approve"))})
+                r = await peer_call(app, peer, "submit_task", {"instruction": ins, **grants})
             except PolicyError as e:
                 err(e, 502)
             app.db.audit(r["task_id"], peer["name"], "task_dispatched_remote", None, {"instruction": ins})
             return {"task_id": r["task_id"], "device": peer["name"], "remote": True}
-        return {"task_id": app.orchestrator.create(ins, pre_approve=bool(body.get("pre_approve"))), "device": app.device_name}
+        return {"task_id": app.orchestrator.create(ins, **grants), "device": app.device_name}
 
     @api.get("/api/tasks")
     async def tasks():
