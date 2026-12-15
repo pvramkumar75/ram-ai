@@ -6,7 +6,7 @@
 <title>RAM AI</title>
 <meta name="description" content="RAM AI, a desktop agent that works in your Windows apps and asks before it sends, deletes or overwrites.">
 <script>try { var t = localStorage.getItem("ramai-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}</script>
-<link rel="stylesheet" href="style.css?v=18">
+<link rel="stylesheet" href="style.css?v=21">
 </head>
 <body>
 <aside id="side">
@@ -96,20 +96,21 @@
 
 <main id="view-sched" class="hidden"><div class="col wide">
   <section class="sched-new">
-    <h3>New schedule</h3>
+    <h3 id="sc-head">New schedule</h3>
     <p class="muted">Tip: you can also just tell the agent, e.g. “Every weekday at 9:00, open ChatGPT, ask for today’s copper market news, format it neatly and email it to my manager”.</p>
     <div class="row"><input id="sc-title" placeholder="Name (e.g. Daily market update to my manager)"></div>
     <textarea id="sc-ins" rows="3" placeholder="What should it do each time? Be complete: what to open/fetch, how to format, whom to send it to."></textarea>
     <div class="row sc-when">
-      <select id="sc-kind"><option value="daily">Every day</option><option value="weekdays">Weekdays (Mon to Fri)</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="once">Once</option><option value="interval">Every N minutes</option></select>
+      <select id="sc-kind"><option value="daily">Every day</option><option value="weekdays">Weekdays (Mon to Fri)</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="once">Once</option><option value="hourly">Every hour, between two times</option><option value="interval">Every N minutes</option></select>
       <input id="sc-time" type="time" value="09:00">
+      <label id="sc-until-wrap" class="inline hidden">to <input id="sc-until" type="time" value="18:00"></label>
       <input id="sc-date" type="date" class="hidden">
       <span id="sc-days" class="hidden"></span>
       <input id="sc-dom" type="number" min="1" max="31" value="1" class="hidden" title="Day of month">
       <input id="sc-every" type="number" min="15" step="15" value="60" class="hidden" title="Minutes">
     </div>
     <div class="row"><input id="sc-allowed" placeholder="May send WITHOUT asking to (emails / WhatsApp names, comma-separated) — leave empty to be asked each time"></div>
-    <div class="row"><button id="sc-add"><svg class="i" aria-hidden="true"><use href="icons.svg#calendar-clock"/></svg>Create schedule</button><span class="muted small">RAM AI must be running and the PC unlocked at that time.</span>
+    <div class="row"><button id="sc-add"><svg class="i" aria-hidden="true"><use href="icons.svg#calendar-clock"/></svg>Create schedule</button><button id="sc-cancel" class="ghost hidden">Cancel editing</button><span class="muted small">RAM AI must be running and the PC unlocked at that time.</span>
       <label class="inline"><input type="checkbox" id="sc-auto"> Start RAM AI with Windows</label></div>
     <div id="sc-msg" class="msg"></div>
   </section>
@@ -142,6 +143,6 @@
 </div></div>
 
 <div id="toast"></div>
-<script src="app.js?v=22"></script>
+<script src="app.js?v=25"></script>
 </body>
 </html>

@@ -69,7 +69,7 @@ from .tools.base import Args, Registry, Tool
 MAX_TOOL_OUTPUT = 45000  # mail lists / batch reads are large; the model's context is big enough
 APPROVAL_TIMEOUT = 600
 # actions that always ask, even when the user approved the whole task
-NEVER_AUTO = {"pair_device", "schedule_delete"}   # removing the user's automations is always asked, even when pre-approved
+NEVER_AUTO = {"pair_device", "schedule_delete", "schedule_update"}   # removing the user's automations is always asked, even when pre-approved
 # tools that move the mouse/keyboard or read the live screen: only ONE task may use the screen at a time
 SCREEN_TOOLS = {"focus_window", "launch_app", "ui_elements", "ui_click", "ui_type", "click_text", "read_screen_text", "copy_window_text",
                 "ask_chatgpt", "open_url"}
@@ -924,6 +924,14 @@ class Orchestrator:
             self.running.pop(tid, None)
             app.executor.release_screen(ctx)   # the screen is free for the next task
             self._keep_awake()
+            if ctx.schedule and ctx.schedule.get("id"):   # show the outcome in Schedules, not just "started"
+                try:
+                    row = app.db.one("SELECT state,result,error FROM tasks WHERE id=?", (tid,))
+                    st = (row["state"] if row else "") or "unknown"
+                    det = ((row["result"] or row["error"] or "") if row else "").replace("\n", " ")[:120]
+                    app.scheduler.finish(ctx.schedule.get("id"), st, det)
+                except Exception:
+                    pass
             if ctx.schedule and getattr(app, "telegram", None):   # a scheduled run nobody watched did not do its job: say so
                 row = app.db.one("SELECT state,result,error FROM tasks WHERE id=?", (tid,))
                 if row and row["state"] in ("Failed", "Incomplete"):

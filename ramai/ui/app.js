@@ -88,37 +88,74 @@ for (const v of ["main", "sched", "hist", "set"]) $("#tab-" + v).onclick = () =>
     $("#sc-date").classList.toggle("hidden", k !== "once"); $("#sc-days").classList.toggle("hidden", k !== "weekly");
     $("#sc-dom").classList.toggle("hidden", k !== "monthly"); $("#sc-every").classList.toggle("hidden", k !== "interval");
     $("#sc-time").classList.toggle("hidden", k === "interval");
+    $("#sc-until-wrap").classList.toggle("hidden", k !== "hourly");
   };
   kind.onchange = sync; sync();
   const d = new Date(Date.now() + 86400000); $("#sc-date").value = d.toISOString().slice(0, 10);
   $("#sc-add").onclick = async () => {
     const msg = $("#sc-msg");
     const body = { title: $("#sc-title").value.trim(), instruction: $("#sc-ins").value.trim(), kind: kind.value, time: $("#sc-time").value,
-      date: $("#sc-date").value, days: [...days.querySelectorAll("input:checked")].map(x => x.value), day_of_month: +$("#sc-dom").value,
+      date: $("#sc-date").value, until: $("#sc-until").value, days: [...days.querySelectorAll("input:checked")].map(x => x.value), day_of_month: +$("#sc-dom").value,
       every_minutes: +$("#sc-every").value, allowed: $("#sc-allowed").value };
     if (body.instruction.length < 10) { msg.className = "msg err"; msg.textContent = "Describe what it should do."; return; }
-    if (body.allowed && !confirm("This schedule may send to: " + body.allowed + "\nwithout asking you each time. OK?")) return;
-    try { const r = await api("/schedules", "POST", body); msg.className = "msg ok"; msg.textContent = `Scheduled “${r.title}” — ${r.when}. First run: ${r.next_run_text}.`; $("#sc-ins").value = ""; $("#sc-title").value = ""; loadSchedules(); }
+    const before = editing ? editing.allowed.join(", ") : "";
+    if (body.allowed && body.allowed !== before && !confirm("This schedule may send to: " + body.allowed + "\nwithout asking you each time. OK?")) return;
+    try {
+      const r = editing ? await api(`/schedules/${editing.id}`, "PUT", body) : await api("/schedules", "POST", body);
+      msg.className = "msg ok";
+      msg.textContent = editing ? `Saved “${r.title}”: ${r.when}.${r.enabled ? " Next run: " + r.next_run_text + "." : " It is paused."}` : `Scheduled “${r.title}”: ${r.when}. First run: ${r.next_run_text}.`;
+      stopEditing(); loadSchedules();
+    }
     catch (e) { msg.className = "msg err"; msg.textContent = e.message; }
   };
+  $("#sc-cancel").onclick = () => { stopEditing(); $("#sc-msg").textContent = ""; };
   $("#sc-auto").onchange = async e => { try { const r = await api("/autostart", "POST", { enabled: e.target.checked }); toast(r.enabled ? "RAM AI will start when you sign in to Windows" : "Autostart off"); } catch (x) { toast(x.message); } };
 })();
 
+// editing reuses the form at the top: fill it with the schedule, save with the same button
+let editing = null;
+function editSchedule(s) {
+  editing = s;
+  const sp = s.spec;
+  $("#sc-title").value = s.title; $("#sc-ins").value = s.instruction; $("#sc-allowed").value = s.allowed.join(", ");
+  $("#sc-kind").value = sp.kind; $("#sc-time").value = (sp.time || "09:00").padStart(5, "0"); $("#sc-until").value = (sp.until || "18:00").padStart(5, "0");
+  if (sp.date) $("#sc-date").value = sp.date;
+  $("#sc-dom").value = sp.day_of_month || 1; $("#sc-every").value = sp.every_minutes || 60;
+  document.querySelectorAll("#sc-days input").forEach(x => x.checked = (sp.days || []).includes(x.value));
+  $("#sc-kind").onchange();
+  $("#sc-head").textContent = "Edit schedule"; $("#sc-add").innerHTML = IC("check") + "Save changes"; $("#sc-cancel").classList.remove("hidden"); $("#sc-msg").textContent = "";
+  $("#sc-head").scrollIntoView({ behavior: "smooth", block: "start" }); $("#sc-title").focus({ preventScroll: true });
+}
+function stopEditing() {
+  editing = null;
+  $("#sc-title").value = ""; $("#sc-ins").value = ""; $("#sc-allowed").value = "";
+  $("#sc-kind").value = "daily"; $("#sc-time").value = "09:00"; $("#sc-until").value = "18:00"; $("#sc-kind").onchange();
+  $("#sc-head").textContent = "New schedule"; $("#sc-add").innerHTML = IC("calendar-clock") + "Create schedule"; $("#sc-cancel").classList.add("hidden");
+}
+setInterval(() => { if (!$("#view-sched").classList.contains("hidden")) loadSchedules().catch(() => { }); }, 5000);   // shows when a run starts or ends
+
+let shownSchedules = "";
 async function loadSchedules() {
   try { $("#sc-auto").checked = (await api("/autostart")).enabled; } catch { }
   const list = await api("/schedules"), box = $("#sc-list");
+  const now = JSON.stringify(list);
+  if (now === shownSchedules && box.children.length) return;   // rebuilding under the mouse would lose clicks
+  shownSchedules = now;
   box.innerHTML = list.length ? list.map(s => `<div class="sched ${s.enabled ? "" : "off"}" data-id="${esc(s.id)}">
-      <div class="sched-top"><b>${esc(s.title)}</b><span class="pill ${s.enabled ? "on" : ""}">${s.enabled ? "active" : "paused"}</span><span class="spacer"></span>
-        <button class="ghost s-run">Run now</button><button class="ghost s-tog">${s.enabled ? "Pause" : "Resume"}</button><button class="ghost s-del">Delete</button></div>
+      <div class="sched-top"><b>${esc(s.title)}</b><span class="pill ${s.enabled ? "on" : ""}">${s.enabled ? "active" : "paused"}</span>${s.running ? '<span class="pill on">running now</span>' : ""}<span class="spacer"></span>
+        ${s.running ? `<button class="danger s-stop">${IC("octagon-x")}Cancel run</button>` : `<button class="ghost s-run">${IC("play")}Run now</button>`}<button class="ghost s-edit">${IC("settings")}Modify</button><button class="ghost s-tog">${IC(s.enabled ? "circle-pause" : "play")}${s.enabled ? "Pause" : "Resume"}</button><button class="ghost s-del">${IC("trash-2")}Delete</button></div>
       <div class="muted small">${esc(s.when)} · next: <b>${esc(s.enabled ? s.next_run_text : "—")}</b> · last: ${esc(s.last_run_text)}${s.last_status ? " (" + esc(s.last_status) + ")" : ""}</div>
       <div class="small">${esc(s.instruction)}</div>
       <div class="muted small">Sends without asking to: ${s.allowed.length ? esc(s.allowed.join(", ")) : "nobody — asks you first"}</div></div>`).join("")
     : '<p class="muted">No schedules yet.</p>';
   box.querySelectorAll(".sched").forEach(el => {
     const id = el.dataset.id;
-    el.querySelector(".s-run").onclick = async () => { const r = await api(`/schedules/${id}/run`, "POST"); toast("Started — see the Agent tab"); trackTask(r.task_id); };
-    el.querySelector(".s-tog").onclick = async () => { await api(`/schedules/${id}/enabled`, "POST", { enabled: el.classList.contains("off") }); loadSchedules(); };
-    el.querySelector(".s-del").onclick = async () => { if (confirm("Delete this schedule?")) { await api(`/schedules/${id}`, "DELETE"); loadSchedules(); } };
+    const s = list.find(x => x.id === id), run = el.querySelector(".s-run"), stop = el.querySelector(".s-stop");
+    if (run) run.onclick = async () => { const r = await api(`/schedules/${id}/run`, "POST"); toast("Started — see the Agent tab"); trackTask(r.task_id); loadSchedules(); };
+    if (stop) stop.onclick = async () => { const r = await api(`/schedules/${id}/cancel`, "POST"); toast(r.cancelled ? "Run cancelled. The schedule stays." : "It had already finished"); loadSchedules(); };
+    el.querySelector(".s-edit").onclick = () => editSchedule(s);
+    el.querySelector(".s-tog").onclick = async () => { try { await api(`/schedules/${id}/enabled`, "POST", { enabled: el.classList.contains("off") }); } catch (e) { toast(e.message, 6000); } loadSchedules(); };
+    el.querySelector(".s-del").onclick = async () => { if (confirm(`Delete “${s.title}” for good? To stop it for a while, use Pause.`)) { await api(`/schedules/${id}`, "DELETE"); if (editing?.id === id) stopEditing(); loadSchedules(); } };
   });
 }
 async function trackTask(id) {

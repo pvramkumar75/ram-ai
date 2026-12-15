@@ -6,6 +6,7 @@ repeat until the requested text is visible or the top/bottom is reached."""
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes
 import difflib
 import random
 import time
@@ -33,8 +34,7 @@ def wheel(notches: int, horizontal: bool = False, human: bool = True, stop=None)
             time.sleep(random.uniform(0.025, 0.06) if i % 4 != 3 else random.uniform(0.08, 0.14))
 
 
-class _PT(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+_PT = wintypes.POINT   # MUST match takeover.py/teach.py: user32 is one shared object, so argtypes must agree
 
 
 def _window_at(x: int, y: int) -> int:

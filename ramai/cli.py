@@ -316,6 +316,9 @@ def cmd_doctor(args) -> int:
 
 
 def cmd_update(args) -> int:
+    if (ROOT / ".git").exists():   # a developer's copy: installing a release over it would destroy unreleased work
+        say(f"Not updating: {ROOT} is a development folder (it has a .git folder). Use 'git pull' there.", "y")
+        return 1
     say("Downloading and installing the latest RAM AI release…", "c")
     url = f"https://raw.githubusercontent.com/{REPO}/main/get.ps1"
     ps = f"$env:RAMAI_INSTALL_DIR='{ROOT}'; irm '{url}' | iex"

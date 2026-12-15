@@ -19,6 +19,7 @@ from .core import VERSION, redact
 from .policy import PolicyError
 from .providers import ProviderError
 from .remote import join_peer, peer_call
+from .scheduler import make_spec
 
 UI_DIR = Path(__file__).parent / "ui"
 PEER_METHODS = {"ping", "state", "submit_task", "cancel_task", "decide_approval", "screenshot"}
@@ -289,23 +290,41 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
     async def schedules():
         return app.scheduler.list()
 
+    def recipients(body: dict) -> list[str]:
+        return [x.strip() for x in str(body.get("allowed", "")).replace(";", ",").split(",") if x.strip()]
+
     @api.post("/api/schedules")
     async def schedule_add(body: dict = Body(...)):
         try:
-            spec = {"kind": body.get("kind", "daily"), "time": body.get("time", "09:00")}
-            for k in ("date", "days", "day_of_month", "every_minutes", "until"):
-                if body.get(k) not in (None, "", []):
-                    spec[k] = body[k]
-            if spec["kind"] == "interval":
-                spec["start"] = __import__("datetime").datetime.now().replace(second=0, microsecond=0).isoformat()
-            allowed = [x.strip() for x in str(body.get("allowed", "")).replace(";", ",").split(",") if x.strip()]
-            return app.scheduler.create(str(body.get("title") or body["instruction"][:60]), str(body["instruction"]), spec, allowed)
+            return app.scheduler.create(str(body.get("title") or body["instruction"][:60]), str(body["instruction"]),
+                                        make_spec(body), recipients(body))
         except (KeyError, ValueError) as e:
             err(e)
 
+    @api.put("/api/schedules/{sid}")
+    async def schedule_change(sid: str, body: dict = Body(...)):
+        old = app.scheduler.get(sid)
+        if not old:
+            raise HTTPException(404, "Unknown schedule")
+        try:
+            ins = str(body.get("instruction") or "").strip()
+            if len(ins) < 10:
+                raise ValueError("Describe what it should do")
+            return app.scheduler.update(sid, str(body.get("title") or "").strip() or ins[:60], ins,
+                                        make_spec(body, old["spec"]), recipients(body))
+        except ValueError as e:
+            err(e)
+
+    @api.post("/api/schedules/{sid}/cancel")
+    async def schedule_cancel(sid: str):
+        return {"cancelled": app.scheduler.cancel_run(sid)}
+
     @api.post("/api/schedules/{sid}/enabled")
     async def schedule_enable(sid: str, body: dict = Body(...)):
-        app.scheduler.set_enabled(sid, bool(body.get("enabled")))
+        try:
+            app.scheduler.set_enabled(sid, bool(body.get("enabled")))
+        except ValueError as e:
+            err(e)
         return app.scheduler.get(sid)
 
     @api.post("/api/schedules/{sid}/run")

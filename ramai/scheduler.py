@@ -77,6 +77,47 @@ def next_run(spec: dict, after: dt.datetime) -> dt.datetime | None:
     return None
 
 
+KINDS = ("once", "daily", "weekdays", "weekly", "monthly", "interval", "hourly")
+
+
+def make_spec(d: dict, old: dict | None = None) -> dict:
+    """A timetable from the given fields, checked. `old` keeps an interval's starting point when the interval is unchanged."""
+    def clock(v: str) -> tuple[int, int]:
+        try:
+            h, m = _hm(v)
+        except ValueError:
+            raise ValueError(f"'{v}' is not a time (use HH:MM)") from None
+        if not (0 <= h < 24 and 0 <= m < 60):
+            raise ValueError(f"'{v}' is not a time of day")
+        return h, m
+
+    kind = d.get("kind") or "daily"
+    if kind not in KINDS:
+        raise ValueError(f"Unknown repeat '{kind}'")
+    spec = {"kind": kind, "time": d.get("time") or "09:00"}
+    clock(spec["time"])
+    if kind == "once":
+        if not d.get("date"):
+            raise ValueError("Pick a date")
+        spec["date"] = d["date"]
+    elif kind == "weekly":
+        if not d.get("days"):
+            raise ValueError("Pick at least one day")
+        spec["days"] = list(d["days"])
+    elif kind == "monthly":
+        spec["day_of_month"] = min(31, max(1, int(d.get("day_of_month") or 1)))
+    elif kind == "hourly":
+        spec["until"] = d.get("until") or "18:00"
+        if clock(spec["until"]) < clock(spec["time"]):
+            raise ValueError("The last time must be after the first time")
+    elif kind == "interval":
+        every = max(15, int(d.get("every_minutes") or 60))
+        spec["every_minutes"] = every
+        same = old and old.get("kind") == "interval" and int(old.get("every_minutes", 0)) == every and old.get("start")
+        spec["start"] = old["start"] if same else dt.datetime.now().replace(second=0, microsecond=0).isoformat()
+    return spec
+
+
 def describe(spec: dict) -> str:
     k = spec.get("kind")
     t = spec.get("time", "")
@@ -138,13 +179,51 @@ class Scheduler:
 
     def _fmt(self, r: dict) -> dict:
         spec = json.loads(r["spec"])
-        return {**r, "spec": spec, "allowed": json.loads(r["allowed"] or "[]"), "when": describe(spec),
+        return {**r, "spec": spec, "allowed": json.loads(r["allowed"] or "[]"), "when": describe(spec), "running": bool(self.running_tasks(r["id"])),
                 "next_run_text": dt.datetime.fromtimestamp(r["next_run"]).strftime("%a %d %b %Y, %H:%M") if r["next_run"] else "—",
                 "last_run_text": dt.datetime.fromtimestamp(r["last_run"]).strftime("%a %d %b, %H:%M") if r["last_run"] else "never"}
 
+    def update(self, sid: str, title: str | None = None, instruction: str | None = None, spec: dict | None = None,
+               allowed: list[str] | None = None) -> dict:
+        """Change a schedule in place (never delete and re-create: that can lose it). What it was is kept in the history."""
+        old = self.get(sid)
+        if not old:
+            raise ValueError("Unknown schedule")
+        new_title = (title or old["title"]).strip()[:80]
+        new_instruction = instruction or old["instruction"]
+        new_spec = spec or old["spec"]
+        new_allowed = old["allowed"] if allowed is None else allowed
+        nr = old["next_run"]
+        if new_spec != old["spec"] or not nr:
+            n = next_run(new_spec, dt.datetime.now())
+            if n is None:
+                raise ValueError("That time is already in the past")
+            nr = n.timestamp()
+        self.app.db.exec("UPDATE schedules SET title=?, instruction=?, spec=?, allowed=?, next_run=? WHERE id=?",
+                         (new_title, new_instruction, json.dumps(new_spec), json.dumps(new_allowed), nr, sid))
+        self.app.db.audit(None, self.app.device_name, "schedule_changed", None, {
+            "id": sid, "before": {"title": old["title"], "spec": old["spec"], "allowed": old["allowed"], "instruction": old["instruction"][:2500]},
+            "after": {"title": new_title, "when": describe(new_spec), "allowed": new_allowed}})
+        return self.get(sid)
+
+    def running_tasks(self, sid: str) -> list[str]:
+        orch = getattr(self.app, "orchestrator", None)
+        return [tid for tid, (_t, ctx) in list(orch.running.items()) if ctx.schedule and ctx.schedule.get("id") == sid and not ctx.cancel.is_set()] if orch else []
+
+    def cancel_run(self, sid: str) -> int:
+        """Stop the run of this schedule that is working now. The schedule itself stays."""
+        n = sum(1 for tid in self.running_tasks(sid) if self.app.orchestrator.cancel(tid))
+        if n:
+            self.app.db.exec("UPDATE schedules SET last_status=? WHERE id=?", ("cancelled by you", sid))
+        return n
+
     def set_enabled(self, sid: str, on: bool) -> None:
         r = self.app.db.one("SELECT spec FROM schedules WHERE id=?", (sid,))
-        nr = next_run(json.loads(r["spec"]), dt.datetime.now()) if (r and on) else None
+        if not r:
+            raise ValueError("Unknown schedule")
+        nr = next_run(json.loads(r["spec"]), dt.datetime.now()) if on else None
+        if on and nr is None:
+            raise ValueError("That time has passed. Edit the schedule to set a new time, then resume it.")
         self.app.db.exec("UPDATE schedules SET enabled=?, next_run=COALESCE(?, next_run) WHERE id=?", (1 if on else 0, nr.timestamp() if nr else None, sid))
 
     def delete(self, sid: str) -> None:
@@ -164,6 +243,18 @@ class Scheduler:
             pre_approve=False, schedule={"id": sid, "allowed": s["allowed"], "title": s["title"]})
         self.app.db.exec("UPDATE schedules SET last_run=?, last_task=?, last_status=? WHERE id=?", (time.time(), tid, f"started ({reason})", sid))
         return tid
+
+    def finish(self, sid: str, state: str, detail: str = "") -> None:
+        """Record how the run ENDED, so the Schedules list shows the outcome instead of a permanent 'started'."""
+        if not sid:
+            return
+        txt = (state or "").strip() or "finished"
+        if detail:
+            txt = f"{txt}: {detail}"[:200]
+        try:
+            self.app.db.exec("UPDATE schedules SET last_status=? WHERE id=?", (txt, sid))
+        except Exception:
+            pass
 
     def _advance(self, s: dict, now: dt.datetime) -> None:
         nr = next_run(s["spec"], now)
