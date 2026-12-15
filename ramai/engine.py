@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from . import view
+from . import routing, view
 from .takeover import INPUT_TOOLS as TAKEOVER_TOOLS, RECHECK as TAKEOVER_RECHECK
 from .core import redact
 import re
@@ -818,6 +818,9 @@ class Orchestrator:
             if direct:
                 await self._run_direct(tid, ctx, direct.group(1), direct.group(2))
                 return
+            groups = routing.select(instruction) if app.settings.get("tool_routing", True) else None
+            ctx.scratch["tool_groups"] = groups     # None = every tool; the model can add more with need_tools
+            app.db.audit(tid, ctx.device, "tools_selected", None, routing.summary(reg, groups, app))
             last_fail: dict[str, int] = {}
             limit = user_step_limit(instruction)  # only a limit the user asked for
             step, fails_in_row, repeat_sig, repeat_n = 0, 0, None, 0
@@ -841,7 +844,7 @@ class Orchestrator:
                     app.db.audit(tid, ctx.device, "history_shortened", None, {"messages": len(messages)})
                 app.thinking[tid] = time.time()
                 try:
-                    msg = await self._chat(tid, ctx, messages, reg.specs(app))
+                    msg = await self._chat(tid, ctx, messages, reg.specs(app, routing.include(ctx.scratch.get("tool_groups"))))
                 finally:
                     started = app.thinking.pop(tid, None)
                 calls = msg.get("tool_calls") or []
@@ -924,7 +927,7 @@ class Orchestrator:
             self.running.pop(tid, None)
             app.executor.release_screen(ctx)   # the screen is free for the next task
             self._keep_awake()
-            if ctx.schedule and ctx.schedule.get("id"):   # show the outcome in Schedules, not just "started"
+            if ctx.schedule and ctx.schedule.get("id") and not ctx.schedule.get("test"):   # show the outcome in Schedules, not just "started"
                 try:
                     row = app.db.one("SELECT state,result,error FROM tasks WHERE id=?", (tid,))
                     st = (row["state"] if row else "") or "unknown"
@@ -932,7 +935,7 @@ class Orchestrator:
                     app.scheduler.finish(ctx.schedule.get("id"), st, det)
                 except Exception:
                     pass
-            if ctx.schedule and getattr(app, "telegram", None):   # a scheduled run nobody watched did not do its job: say so
+            if ctx.schedule and not ctx.schedule.get("test") and getattr(app, "telegram", None):   # a scheduled run nobody watched did not do its job: say so
                 row = app.db.one("SELECT state,result,error FROM tasks WHERE id=?", (tid,))
                 if row and row["state"] in ("Failed", "Incomplete"):
                     asyncio.get_running_loop().create_task(app.telegram.alert(

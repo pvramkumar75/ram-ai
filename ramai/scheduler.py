@@ -10,10 +10,13 @@ import calendar
 import ctypes
 import datetime as dt
 import json
+import re
 import time
 import uuid
 
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+PROBLEM = re.compile(r"\b(fail\w*|incomplete|not fully|error|not sent|not done|could not|couldn't|unable|missed|skipped)\b", re.I)
+MAX_VERSIONS = 30                    # earlier states kept per schedule
 CATCH_UP = dt.timedelta(hours=2)      # run a missed schedule if we are at most this late
 LOCKED_RETRY = dt.timedelta(minutes=5)
 LOCKED_GIVE_UP = dt.timedelta(hours=2)
@@ -22,6 +25,12 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS schedules(
   id TEXT PRIMARY KEY, title TEXT, instruction TEXT, spec TEXT, allowed TEXT, enabled INTEGER,
   next_run REAL, last_run REAL, last_task TEXT, last_status TEXT, created REAL);
+-- every earlier state of a schedule, so any change (by you or by a repair) can be undone
+CREATE TABLE IF NOT EXISTS schedule_versions(id INTEGER PRIMARY KEY AUTOINCREMENT, sid TEXT, ts REAL, title TEXT, instruction TEXT,
+  spec TEXT, allowed TEXT, why TEXT);
+-- fixes RAM AI proposes for a routine that failed; nothing here changes the routine until the user applies it
+CREATE TABLE IF NOT EXISTS schedule_proposals(id INTEGER PRIMARY KEY AUTOINCREMENT, sid TEXT, ts REAL, base TEXT, new TEXT, why TEXT,
+  state TEXT, test_task TEXT, from_task TEXT);
 """
 
 
@@ -181,10 +190,40 @@ class Scheduler:
         spec = json.loads(r["spec"])
         return {**r, "spec": spec, "allowed": json.loads(r["allowed"] or "[]"), "when": describe(spec), "running": bool(self.running_tasks(r["id"])),
                 "next_run_text": dt.datetime.fromtimestamp(r["next_run"]).strftime("%a %d %b %Y, %H:%M") if r["next_run"] else "—",
-                "last_run_text": dt.datetime.fromtimestamp(r["last_run"]).strftime("%a %d %b, %H:%M") if r["last_run"] else "never"}
+                "last_run_text": dt.datetime.fromtimestamp(r["last_run"]).strftime("%a %d %b, %H:%M") if r["last_run"] else "never",
+                "versions": self.app.db.one("SELECT COUNT(*) n FROM schedule_versions WHERE sid=?", (r["id"],))["n"],
+                "problem": bool(PROBLEM.search(r.get("last_status") or "")),
+                "proposal": self.app.repairs.pending(r["id"]) if getattr(self.app, "repairs", None) else None}
+
+    def _remember(self, old: dict, why: str) -> None:
+        self.app.db.exec("INSERT INTO schedule_versions(sid,ts,title,instruction,spec,allowed,why) VALUES(?,?,?,?,?,?,?)",
+                         (old["id"], time.time(), old["title"], old["instruction"], json.dumps(old["spec"]), json.dumps(old["allowed"]), why))
+        self.app.db.exec("DELETE FROM schedule_versions WHERE sid=? AND id NOT IN (SELECT id FROM schedule_versions WHERE sid=? ORDER BY id DESC LIMIT ?)",
+                         (old["id"], old["id"], MAX_VERSIONS))
+
+    def versions(self, sid: str) -> list[dict]:
+        """Earlier states, newest first, each with what differs from the state that replaced it."""
+        cur = self.get(sid)
+        out = []
+        for r in self.app.db.query("SELECT * FROM schedule_versions WHERE sid=? ORDER BY id DESC", (sid,)):
+            v = {"id": r["id"], "title": r["title"], "instruction": r["instruction"], "spec": json.loads(r["spec"]),
+                 "allowed": json.loads(r["allowed"] or "[]"), "why": r["why"], "when_text": describe(json.loads(r["spec"])),
+                 "saved": dt.datetime.fromtimestamp(r["ts"]).strftime("%a %d %b, %H:%M")}
+            if cur:
+                v["differs"] = [k for k, a, b in (("name", v["title"], cur["title"]), ("timing", v["spec"], cur["spec"]),
+                                                 ("instruction", v["instruction"], cur["instruction"]), ("recipients", v["allowed"], cur["allowed"])) if a != b]
+            out.append(v)
+        return out
+
+    def restore(self, sid: str, vid: int) -> dict:
+        """Put an earlier state back. The state being replaced is kept too, so this can itself be undone."""
+        r = self.app.db.one("SELECT * FROM schedule_versions WHERE id=? AND sid=?", (vid, sid))
+        if not r:
+            raise ValueError("That earlier version no longer exists")
+        return self.update(sid, r["title"], r["instruction"], json.loads(r["spec"]), json.loads(r["allowed"] or "[]"), why="restored an earlier version")
 
     def update(self, sid: str, title: str | None = None, instruction: str | None = None, spec: dict | None = None,
-               allowed: list[str] | None = None) -> dict:
+               allowed: list[str] | None = None, why: str = "edited") -> dict:
         """Change a schedule in place (never delete and re-create: that can lose it). What it was is kept in the history."""
         old = self.get(sid)
         if not old:
@@ -199,6 +238,8 @@ class Scheduler:
             if n is None:
                 raise ValueError("That time is already in the past")
             nr = n.timestamp()
+        if (new_title, new_instruction, new_spec, new_allowed) != (old["title"], old["instruction"], old["spec"], old["allowed"]):
+            self._remember(old, why)
         self.app.db.exec("UPDATE schedules SET title=?, instruction=?, spec=?, allowed=?, next_run=? WHERE id=?",
                          (new_title, new_instruction, json.dumps(new_spec), json.dumps(new_allowed), nr, sid))
         self.app.db.audit(None, self.app.device_name, "schedule_changed", None, {
@@ -228,16 +269,24 @@ class Scheduler:
 
     def delete(self, sid: str) -> None:
         old = self.get(sid) or {}
+        if old:
+            self._remember(old, "deleted")
         self.app.db.exec("DELETE FROM schedules WHERE id=?", (sid,))
         self.app.db.audit(None, self.app.device_name, "schedule_deleted", None,     # enough to put it back
                           {"id": sid, "title": old.get("title"), "spec": old.get("spec"), "allowed": old.get("allowed"),
                            "instruction": (old.get("instruction") or "")[:2500]})
 
     # ---------------- running
-    def run_now(self, sid: str, reason: str = "manual") -> str:
+    def run_now(self, sid: str, reason: str = "manual", instruction: str | None = None, test: bool = False) -> str:
+        """test=True: a trial of `instruction` (a proposed fix). Nothing is pre-allowed, so every send or change asks the user first,
+        and the schedule's own last-run record is left alone."""
         s = self.get(sid)
         if not s:
             raise ValueError("Unknown schedule")
+        if test:
+            return self.app.orchestrator.create(
+                f"[Test of a proposed fix: {s['title']}]\n{instruction or s['instruction']}", self.app.device_name,
+                pre_approve=False, schedule={"id": sid, "allowed": [], "title": s["title"], "test": True})
         tid = self.app.orchestrator.create(
             f"[Scheduled: {s['title']} — {s['when']}]\n{s['instruction']}", self.app.device_name,
             pre_approve=False, schedule={"id": sid, "allowed": s["allowed"], "title": s["title"]})

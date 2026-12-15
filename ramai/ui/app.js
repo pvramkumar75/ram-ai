@@ -135,6 +135,21 @@ function stopEditing() {
 setInterval(() => { if (!$("#view-sched").classList.contains("hidden")) loadSchedules().catch(() => { }); }, 5000);   // shows when a run starts or ends
 
 let shownSchedules = "";
+const schedUi = {};   // per schedule: { history: [earlier versions] when the History panel is open, fixing: true while a fix is being worked out }
+const redraw = () => { shownSchedules = ""; return loadSchedules(); };
+const fixHtml = p => p.state === "none"
+  ? `<div class="fix"><div class="fix-head">${IC("triangle-alert")}<b>Changing the instructions will not fix this</b></div>
+      <div class="small">${esc(p.why)}</div><div class="row"><button class="ghost f-dismiss">${IC("x")}OK</button></div></div>`
+  : `<div class="fix"><div class="fix-head">${IC("sparkles")}<b>Suggested fix</b><span class="muted small">${esc(p.when)}</span></div>
+      <div class="small">${esc(p.why)}</div>
+      <div class="diff small">${p.diff.map(d => d.t === "add" ? `<ins>${esc(d.x)}</ins>` : d.t === "del" ? `<del>${esc(d.x)}</del>` : esc(d.x)).join("")}</div>
+      ${p.test ? `<div class="muted small">Test run: <b>${esc(p.test.state)}</b>${p.test.detail ? " — " + esc(p.test.detail) : ""}</div>` : ""}
+      <div class="row"><button class="ghost f-test">${IC("play")}Test run</button><button class="f-apply">${IC("check")}Apply</button><button class="ghost f-dismiss">${IC("x")}Dismiss</button>
+        <span class="muted small">Nothing changes until you press Apply. A test run asks you before every send.</span></div></div>`;
+const histHtml = vs => `<div class="hist"><div class="fix-head">${IC("history")}<b>Earlier versions</b><span class="muted small">Restore puts one back. The current version is kept too.</span></div>
+  ${vs.length ? vs.map(v => `<div class="hist-row"><div class="grow"><div class="small"><b>${esc(v.saved)}</b> · ${esc(v.why)} · differs in: ${esc((v.differs || []).join(", ") || "nothing")}</div>
+    <div class="muted small">${esc(v.when_text)} — ${esc(v.instruction.slice(0, 180))}${v.instruction.length > 180 ? "…" : ""}</div></div>
+    <button class="ghost h-restore" data-v="${v.id}">Restore</button></div>`).join("") : '<p class="muted small">No earlier versions.</p>'}</div>`;
 async function loadSchedules() {
   try { $("#sc-auto").checked = (await api("/autostart")).enabled; } catch { }
   const list = await api("/schedules"), box = $("#sc-list");
@@ -143,10 +158,12 @@ async function loadSchedules() {
   shownSchedules = now;
   box.innerHTML = list.length ? list.map(s => `<div class="sched ${s.enabled ? "" : "off"}" data-id="${esc(s.id)}">
       <div class="sched-top"><b>${esc(s.title)}</b><span class="pill ${s.enabled ? "on" : ""}">${s.enabled ? "active" : "paused"}</span>${s.running ? '<span class="pill on">running now</span>' : ""}<span class="spacer"></span>
-        ${s.running ? `<button class="danger s-stop">${IC("octagon-x")}Cancel run</button>` : `<button class="ghost s-run">${IC("play")}Run now</button>`}<button class="ghost s-edit">${IC("settings")}Modify</button><button class="ghost s-tog">${IC(s.enabled ? "circle-pause" : "play")}${s.enabled ? "Pause" : "Resume"}</button><button class="ghost s-del">${IC("trash-2")}Delete</button></div>
+        ${s.running ? `<button class="danger s-stop">${IC("octagon-x")}Cancel run</button>` : `<button class="ghost s-run">${IC("play")}Run now</button>`}${s.problem && !s.proposal && !s.running ? `<button class="ghost s-fix">${IC("sparkles")}Fix it</button>` : ""}<button class="ghost s-edit">${IC("settings")}Modify</button>${s.versions ? `<button class="ghost s-hist">${IC("history")}History</button>` : ""}<button class="ghost s-tog">${IC(s.enabled ? "circle-pause" : "play")}${s.enabled ? "Pause" : "Resume"}</button><button class="ghost s-del">${IC("trash-2")}Delete</button></div>
       <div class="muted small">${esc(s.when)} · next: <b>${esc(s.enabled ? s.next_run_text : "—")}</b> · last: ${esc(s.last_run_text)}${s.last_status ? " (" + esc(s.last_status) + ")" : ""}</div>
       <div class="small">${esc(s.instruction)}</div>
-      <div class="muted small">Sends without asking to: ${s.allowed.length ? esc(s.allowed.join(", ")) : "nobody — asks you first"}</div></div>`).join("")
+      <div class="muted small">Sends without asking to: ${s.allowed.length ? esc(s.allowed.join(", ")) : "nobody — asks you first"}</div>
+      ${schedUi[s.id]?.fixing ? '<div class="fix muted small">Looking at what went wrong and working out a fix…</div>' : s.proposal ? fixHtml(s.proposal) : ""}
+      ${schedUi[s.id]?.history ? histHtml(schedUi[s.id].history) : ""}</div>`).join("")
     : '<p class="muted">No schedules yet.</p>';
   box.querySelectorAll(".sched").forEach(el => {
     const id = el.dataset.id;
@@ -154,6 +171,30 @@ async function loadSchedules() {
     if (run) run.onclick = async () => { const r = await api(`/schedules/${id}/run`, "POST"); toast("Started — see the Agent tab"); trackTask(r.task_id); loadSchedules(); };
     if (stop) stop.onclick = async () => { const r = await api(`/schedules/${id}/cancel`, "POST"); toast(r.cancelled ? "Run cancelled. The schedule stays." : "It had already finished"); loadSchedules(); };
     el.querySelector(".s-edit").onclick = () => editSchedule(s);
+    const on = (sel, fn) => { const b = el.querySelector(sel); if (b) b.onclick = fn; };
+    const u = schedUi[id] || (schedUi[id] = {});
+    const refreshHistory = async () => { if (u.history) u.history = await api(`/schedules/${id}/versions`); };
+    on(".s-fix", async () => {
+      u.fixing = true; redraw();
+      try { await api(`/schedules/${id}/repair`, "POST"); } catch (e) { toast(e.message, 7000); }
+      u.fixing = false; redraw();
+    });
+    on(".s-hist", async () => { u.history = u.history ? null : await api(`/schedules/${id}/versions`); redraw(); });
+    el.querySelectorAll(".h-restore").forEach(b => b.onclick = async () => {
+      if (!confirm("Put this earlier version back? The current one is kept in History.")) return;
+      try { await api(`/schedules/${id}/restore`, "POST", { version_id: +b.dataset.v }); toast("Earlier version restored"); } catch (e) { toast(e.message, 6000); }
+      await refreshHistory(); redraw();
+    });
+    const p = s.proposal;
+    if (p) {
+      on(".f-test", async () => { try { const r = await api(`/schedules/${id}/proposals/${p.id}/test`, "POST"); toast("Test run started. It asks you before any send.", 6000); trackTask(r.task_id); } catch (e) { toast(e.message, 6000); } redraw(); });
+      on(".f-apply", async () => {
+        if (!confirm("Change the routine to the suggested wording? You can undo it from History.")) return;
+        try { await api(`/schedules/${id}/proposals/${p.id}/apply`, "POST"); toast("Fix applied. Undo it from History if needed.", 6000); } catch (e) { toast(e.message, 6000); }
+        await refreshHistory(); redraw();
+      });
+      on(".f-dismiss", async () => { await api(`/schedules/${id}/proposals/${p.id}/dismiss`, "POST"); redraw(); });
+    }
     el.querySelector(".s-tog").onclick = async () => { try { await api(`/schedules/${id}/enabled`, "POST", { enabled: el.classList.contains("off") }); } catch (e) { toast(e.message, 6000); } loadSchedules(); };
     el.querySelector(".s-del").onclick = async () => { if (confirm(`Delete “${s.title}” for good? To stop it for a while, use Pause.`)) { await api(`/schedules/${id}`, "DELETE"); if (editing?.id === id) stopEditing(); loadSchedules(); } };
   });
@@ -784,7 +825,9 @@ async function renderSettings() {
     <div class="row"><label class="muted" style="flex:0 0 auto">Voice language</label><select id="g-vlang">${[["en-IN", "English (India)"], ["en-US", "English (US)"], ["en-GB", "English (UK)"], ["hi-IN", "Hindi"], ["te-IN", "Telugu"], ["ta-IN", "Tamil"], ["kn-IN", "Kannada"], ["ml-IN", "Malayalam"], ["mr-IN", "Marathi"], ["bn-IN", "Bengali"], ["gu-IN", "Gujarati"]].map(([v, n]) => `<option value="${v}" ${v === (s.voice_lang || "en-IN") ? "selected" : ""}>${n}</option>`).join("")}</select>
       <span class="muted small" style="flex:0 0 auto">Hold the mic button (or Ctrl+M) while you speak, let go to send</span></div>
     <div class="row"><label class="tog"><input type="checkbox" id="g-dock" ${s.dock_while_working !== false ? "checked" : ""}> While a task runs, keep RAM AI on the right edge of the screen and the apps it works in on the left, so the work never hides this page</label></div>
+    <div class="row"><label class="tog"><input type="checkbox" id="g-route" ${s.tool_routing !== false ? "checked" : ""}> Send the AI only the tools each task needs (faster and cheaper). Turn off to send all tools every time</label></div>
     <div class="row"><label class="tog"><input type="checkbox" id="g-upd" ${s.update_check !== false ? "checked" : ""}> Tell me when a new version of RAM AI is available</label><button class="ghost" id="g-updnow">Check now</button></div>
+    <div class="row" id="g-rb"></div>
     <p class="muted">Version ${esc(S.version)} · Emergency stop: Ctrl+Alt+Q · Take control: Ctrl+Alt+P · Voice: hold Ctrl+M · Retention: ${esc(s.retention_days)} days</p></section>`;
   const out = (id, ok, m) => { const o = $(id); o.className = "msg " + (ok ? "ok" : "err"); o.textContent = m; };
   const guard = fn => async () => { try { await fn(); } catch (e) { toast(e.message, 5000); } };
@@ -851,8 +894,21 @@ async function renderSettings() {
   $("#g-save").onclick = guard(async () => { await api("/settings", "POST", { device_name: $("#g-name").value }); renderSettings(); });
   $("#g-dock").onchange = guard(async () => { await api("/settings", "POST", { dock_while_working: $("#g-dock").checked }); toast("Saved"); });
   $("#g-vlang").onchange = guard(async () => { await api("/settings", "POST", { voice_lang: $("#g-vlang").value }); S.settings.voice_lang = $("#g-vlang").value; toast("Voice language saved"); });
+  $("#g-route").onchange = guard(async () => { await api("/settings", "POST", { tool_routing: $("#g-route").checked }); toast("Saved"); });
   $("#g-upd").onchange = guard(async () => { await api("/settings", "POST", { update_check: $("#g-upd").checked }); toast("Saved"); });
   $("#g-updnow").onclick = guard(async () => { const r = await api("/update/check", "POST"); toast(r.available ? `Version ${r.available.version} is available` : `You have the latest version (${r.current})`, 5000); loadStatus(); });
+  api("/update/backups").then(r => {
+    const el = $("#g-rb"); if (!el) return;
+    const b = r.backups[0];
+    el.innerHTML = r.dev ? '<span class="muted small">This is a development copy: updates and going back are switched off here.</span>'
+      : b ? `<span class="muted small">Saved before the last update: RAM AI ${esc(b.version)}, ${esc(b.made_text)}</span><button class="ghost" id="g-rollback">${IC("history")}Go back to it</button>`
+      : '<span class="muted small">Before each update a copy of RAM AI is saved, so you can go back if the new version misbehaves.</span>';
+    const btn = $("#g-rollback");
+    if (btn) btn.onclick = guard(async () => {
+      if (!confirm(`Go back to RAM AI ${b.version}? Your history and settings stay as they are. A window opens to confirm.`)) return;
+      await api("/update/rollback", "POST"); toast("Follow the new window.", 8000);
+    });
+  }).catch(() => { });
   const learned = await api("/lessons").catch(() => []);
   $("#lessons").innerHTML = learned.map(l => `<div class="row"><span>${esc(l.text)}</span><button class="ghost" data-ls="${l.id}">Delete</button></div>`).join("") || '<p class="muted">Nothing yet.</p>';
   el.querySelectorAll("[data-ls]").forEach(b => b.onclick = guard(async () => { await api("/lessons/" + b.dataset.ls, "DELETE"); renderSettings(); }));

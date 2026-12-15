@@ -14,7 +14,8 @@ from .policy import Policy
 from .providers import DeepSeek, Vision
 from .tools import apps, chatai, code, computer, docs, files, outlook, outlook_tools, schedule_tools, scroll, skills, web, whatsapp
 from .tools.base import Registry
-from . import remote
+from . import remote, routing
+from .repair import Repairs
 
 TERMINAL = {"Completed", "Failed", "Cancelled", "Incomplete"}
 
@@ -157,6 +158,7 @@ class App:
         chatai.register(self.registry)
         docs.register(self.registry)
         web.register(self.registry)
+        routing.register(self.registry)
         outlook_tools.register(self.registry)
         whatsapp.register(self.registry)
         remote.register(self.registry)
@@ -176,6 +178,7 @@ class App:
         from .updates import Updates
 
         self.lessons = Lessons(self)
+        self.repairs = Repairs(self)
         self.updates = Updates(self)
         self.policy.settings.get("output_dir") and self._ensure_output()
 

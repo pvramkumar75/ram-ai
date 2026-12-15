@@ -52,5 +52,7 @@ class Registry:
     def names(self) -> list[str]:
         return sorted(self._tools)
 
-    def specs(self, app=None) -> list[dict]:
-        return [t.spec() for t in self._tools.values() if app is None or t.available is None or t.available(app)]
+    def specs(self, app=None, only: Callable[[str], bool] | None = None) -> list[dict]:
+        """Tool definitions for the model. `only` (name -> bool) narrows them to what the task needs (see routing.py)."""
+        return [t.spec() for t in self._tools.values()
+                if (app is None or t.available is None or t.available(app)) and (only is None or only(t.name))]

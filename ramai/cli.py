@@ -5,6 +5,7 @@
   ramai run "..." [--pre-approve]
   ramai voice [--pre-approve]   speak your task (Windows speech), then confirm and run it
   ramai status | stop | history [-n 10] | doctor | version | update
+  ramai rollback [--list]       go back to the version saved before the last update
   ramai schedules [list | run ID | pause ID | resume ID | delete ID]
 """
 from __future__ import annotations
@@ -26,7 +27,7 @@ PORT = int(os.environ.get("RAM_AI_PORT", "8765"))
 BASE = f"http://127.0.0.1:{PORT}/api"
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "pvramkumar75/ram-ai"
-COMMANDS = {"run", "status", "stop", "history", "doctor", "version", "update", "schedules", "open", "help", "voice"}
+COMMANDS = {"run", "status", "stop", "history", "doctor", "version", "update", "rollback", "schedules", "open", "help", "voice"}
 
 for s in (sys.stdout, sys.stderr):
     try:
@@ -315,14 +316,79 @@ def cmd_doctor(args) -> int:
     return 0 if ok else 1
 
 
+def _busy() -> list[str]:
+    """Tasks working right now (an update or roll back restarts RAM AI and would cut them off)."""
+    if not _alive():
+        return []
+    try:
+        h = connect(False)
+        return [t["instruction"][:60] for t in api(h, "GET", "/tasks")[:20] if t["state"] not in ("Completed", "Failed", "Cancelled", "Incomplete")]
+    except (SystemExit, Exception):
+        return []
+
+
 def cmd_update(args) -> int:
-    if (ROOT / ".git").exists():   # a developer's copy: installing a release over it would destroy unreleased work
+    from . import backup
+
+    if backup.is_dev(ROOT):   # a developer's copy: installing a release over it would destroy unreleased work
         say(f"Not updating: {ROOT} is a development folder (it has a .git folder). Use 'git pull' there.", "y")
+        return 1
+    busy = _busy()
+    if busy:
+        say("Not updating now: a task is running (" + "; ".join(busy) + "). Let it finish or stop it, then update.", "y")
+        return 1
+    try:
+        saved = backup.make(ROOT)
+        say(f"Saved a copy of this version ({VERSION}) first. To go back later:  ramai rollback", "g")
+    except Exception as e:
+        say(f"Not updating: could not save a copy of the current version first ({e}).", "r")
         return 1
     say("Downloading and installing the latest RAM AI release…", "c")
     url = f"https://raw.githubusercontent.com/{REPO}/main/get.ps1"
     ps = f"$env:RAMAI_INSTALL_DIR='{ROOT}'; irm '{url}' | iex"
-    return subprocess.call(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps])
+    rc = subprocess.call(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps])
+    if rc != 0:
+        say(f"The update did not finish. To put {VERSION} back:  ramai rollback   (or double-click RESTORE.bat in {saved})", "y")
+    else:
+        say(f"Updated. If anything is wrong:  ramai rollback   (or double-click RESTORE.bat in {saved})", "g")
+    return rc
+
+
+def cmd_rollback(args) -> int:
+    from . import backup
+
+    if backup.is_dev(ROOT):
+        say(f"Not rolling back: {ROOT} is a development folder. Use git there.", "y")
+        return 1
+    saved = backup.listing()
+    if getattr(args, "list", False) or not saved:
+        if not saved:
+            say("No earlier version is saved yet. One is saved automatically before each update.", "y")
+            return 1
+        for b in saved:
+            say(f"  {b['name']}   RAM AI {b['version']}, saved {b['made_text']}")
+        return 0
+    b = next((x for x in saved if x["name"] == args.name), None) if getattr(args, "name", None) else saved[0]
+    if not b:
+        say(f"No saved version called {args.name}. See:  ramai rollback --list", "r")
+        return 1
+    busy = _busy()
+    if busy:
+        say("Not now: a task is running (" + "; ".join(busy) + "). Let it finish or stop it first.", "y")
+        return 1
+    if not getattr(args, "yes", False):
+        if input(f"Go back to RAM AI {b['version']} (saved {b['made_text']})? Your history and settings stay as they are. [y/N] ").strip().lower() not in ("y", "yes"):
+            say("Nothing changed.")
+            return 1
+    backup.stop_running(ROOT)
+    backup.restore(b["name"], ROOT)
+    say(f"RAM AI {b['version']} is back.", "g")
+    if not getattr(args, "no_start", False):
+        env = {**os.environ, "PYTHONPATH": str(ROOT)}
+        subprocess.Popen([str(ROOT / ".venv" / "Scripts" / "pythonw.exe"), "-m", "ramai"], cwd=str(ROOT), env=env,
+                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+        say("Starting it again…")
+    return 0
 
 
 def main(argv=None) -> int:
@@ -344,12 +410,14 @@ def main(argv=None) -> int:
     for n in ("status", "stop", "doctor", "update", "open"):
         sub.add_parser(n)
     hi = sub.add_parser("history"); hi.add_argument("-n", type=int, default=10)
+    rb = sub.add_parser("rollback"); rb.add_argument("name", nargs="?"); rb.add_argument("--list", action="store_true")
+    rb.add_argument("--yes", action="store_true"); rb.add_argument("--no-start", action="store_true")
     sc = sub.add_parser("schedules"); sc.add_argument("action", nargs="?", choices=["list", "run", "pause", "resume", "delete"]); sc.add_argument("id", nargs="?")
     a = p.parse_args(argv)
     if a.cmd == "run":
         a.text = " ".join(a.text)
     return {"run": cmd_run, "status": cmd_status, "stop": cmd_stop, "history": cmd_history, "schedules": cmd_schedules,
-            "doctor": cmd_doctor, "update": cmd_update, "open": cmd_open, "voice": cmd_voice}[a.cmd](a)
+            "doctor": cmd_doctor, "update": cmd_update, "rollback": cmd_rollback, "open": cmd_open, "voice": cmd_voice}[a.cmd](a)
 
 
 if __name__ == "__main__":

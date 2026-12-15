@@ -108,12 +108,13 @@ def test_screen_endpoints(app):
         assert c.put(f"/api/schedules/{s['id']}", json=body).status_code == 401          # no token, no change
 
 
-def test_update_never_overwrites_a_development_folder(monkeypatch, tmp_path):
+def test_update_never_overwrites_a_development_folder(home, monkeypatch, tmp_path):
     """`ramai update` once replaced unreleased work in a git checkout with the released files."""
     from ramai import cli
 
     ran = []
     monkeypatch.setattr(cli.subprocess, "call", lambda *a, **k: ran.append(a) or 0)
+    monkeypatch.setattr(cli, "_busy", lambda: [])
     monkeypatch.setattr(cli, "ROOT", tmp_path)
     (tmp_path / ".git").mkdir()
     assert cli.cmd_update(None) == 1 and ran == []

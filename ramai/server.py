@@ -319,6 +319,47 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
     async def schedule_cancel(sid: str):
         return {"cancelled": app.scheduler.cancel_run(sid)}
 
+    # ---- history and undo
+    @api.get("/api/schedules/{sid}/versions")
+    async def schedule_versions(sid: str):
+        return app.scheduler.versions(sid)
+
+    @api.post("/api/schedules/{sid}/restore")
+    async def schedule_restore(sid: str, body: dict = Body(...)):
+        try:
+            return app.scheduler.restore(sid, int(body.get("version_id")))
+        except (TypeError, ValueError) as e:
+            err(e)
+
+    # ---- suggested repair: propose -> (test) -> apply or dismiss; nothing changes until Apply
+    @api.post("/api/schedules/{sid}/repair")
+    async def schedule_repair(sid: str):
+        try:
+            return await app.repairs.propose(sid)
+        except ValueError as e:
+            err(e)
+        except ProviderError as e:
+            err(e, 502)
+
+    @api.post("/api/schedules/{sid}/proposals/{pid}/test")
+    async def proposal_test(sid: str, pid: int):
+        try:
+            return {"task_id": app.repairs.test(sid, pid)}
+        except ValueError as e:
+            err(e)
+
+    @api.post("/api/schedules/{sid}/proposals/{pid}/apply")
+    async def proposal_apply(sid: str, pid: int):
+        try:
+            return app.repairs.apply(sid, pid)
+        except ValueError as e:
+            err(e)
+
+    @api.post("/api/schedules/{sid}/proposals/{pid}/dismiss")
+    async def proposal_dismiss(sid: str, pid: int):
+        app.repairs.dismiss(sid, pid)
+        return {"ok": True}
+
     @api.post("/api/schedules/{sid}/enabled")
     async def schedule_enable(sid: str, body: dict = Body(...)):
         try:
@@ -636,10 +677,36 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
     async def update_check():
         return {"current": VERSION, "available": await app.updates.check()}
 
+    def busy_check(what: str) -> None:
+        from . import backup
+
+        if backup.is_dev():
+            raise HTTPException(409, f"This is a development copy of RAM AI: {what} is switched off here.")
+        if app.orchestrator.running:
+            raise HTTPException(409, f"A task is running. Let it finish or stop it, then try the {what} again.")
+
+    @api.get("/api/update/backups")
+    async def update_backups():
+        from . import backup
+
+        return {"dev": backup.is_dev(), "backups": [{k: b[k] for k in ("name", "version", "made_text")} for b in backup.listing()]}
+
+    @api.post("/api/update/rollback")
+    async def update_rollback():
+        from . import backup
+
+        busy_check("roll back")
+        if not backup.listing():
+            raise HTTPException(409, "No earlier version is saved yet. One is saved automatically before each update.")
+        app.db.audit(None, app.device_name, "rollback_started", None, {"to": backup.listing()[0]["version"]})
+        app.updates.run_rollback()
+        return {"started": True}
+
     @api.post("/api/update/run")
     async def update_run():
         if not app.updates.available:
             raise HTTPException(409, "RAM AI is up to date")
+        busy_check("update")
         app.db.audit(None, app.device_name, "update_started", None, {"to": app.updates.available["version"]})
         app.updates.run_update()
         return {"started": True}

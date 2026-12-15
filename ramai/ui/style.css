@@ -404,6 +404,18 @@ pre#audit { max-height: 360px; overflow: auto; padding: var(--space-sm); backgro
 .sched.off { opacity: 0.6; }
 .sched-top { display: flex; gap: var(--space-xs); align-items: center; }
 .sched-top button { min-height: 28px; padding: 0 var(--space-sm); font-size: var(--text-sm); }
+.sched-top { flex-wrap: wrap; }
+/* suggested fix and earlier versions of a routine */
+.fix, .hist { display: flex; flex-direction: column; gap: var(--space-2xs); margin: var(--space-2xs) 0; padding: var(--space-sm);
+  border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius); }
+.fix-head { display: flex; gap: var(--space-xs); align-items: center; flex-wrap: wrap; }
+.fix .row, .hist-row { display: flex; gap: var(--space-xs); align-items: center; flex-wrap: wrap; }
+.hist-row { padding-top: var(--space-2xs); border-top: var(--rule-hair) solid var(--color-rule); }
+.hist-row .grow { flex: 1 1 320px; min-width: 0; }
+.fix button, .hist button { min-height: 28px; padding: 0 var(--space-sm); font-size: var(--text-sm); }
+.diff { white-space: pre-wrap; line-height: 1.6; max-height: 260px; overflow: auto; }
+.diff ins { text-decoration: none; background: var(--color-success-soft); color: var(--color-success); border-radius: 3px; }
+.diff del { background: var(--color-error-soft); color: var(--color-error); border-radius: 3px; }
 
 /* welcome dialog and toast */
 .modal { position: fixed; inset: 0; z-index: 9; display: flex; align-items: center; justify-content: center; background: var(--color-scrim); }

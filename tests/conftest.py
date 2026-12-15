@@ -43,9 +43,11 @@ class FakeDeepSeek:
 
     def __init__(self, script):
         self.script, self.calls, self.usage = list(script), [], {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
+        self.tools_seen = []   # tool names offered at each call
 
     async def chat(self, messages, tools=None, temperature=0.2):
         self.calls.append(json.loads(json.dumps(messages)))
+        self.tools_seen.append([t["function"]["name"] for t in (tools or [])])
         return self.script.pop(0)
 
 

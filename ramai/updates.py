@@ -72,6 +72,13 @@ class Updates:
         if self.task is None:
             self.task = asyncio.get_running_loop().create_task(self.loop())
 
+    def run_rollback(self) -> None:
+        """Go back to the version saved before the last update, in its own visible window (asks there first)."""
+        exe = Path(sys.executable)
+        python = exe.with_name("python.exe") if exe.name.lower() == "pythonw.exe" else exe
+        subprocess.Popen([str(python), "-c", "from ramai.cli import main; main(['rollback']); input('Press Enter to close')"],
+                         cwd=str(ROOT), creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+
     def run_update(self) -> None:
         """Start the normal updater in its own visible window (the user pressed the button)."""
         exe = Path(sys.executable)

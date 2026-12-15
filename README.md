@@ -27,7 +27,8 @@ ramai status                            # is it running? which model?
 ramai history -n 10                     # recent tasks
 ramai schedules                         # list scheduled tasks (run / pause / resume / delete <id>)
 ramai doctor                            # health check: Python, packages, Outlook, WhatsApp, model
-ramai update                            # install the newest release
+ramai update                            # install the newest release (a copy of the current one is saved first)
+ramai rollback                          # go back to the version saved before the last update
 ramai stop
 ```
 
@@ -44,7 +45,7 @@ Open a **new** terminal after installing so `ramai` is on your PATH.
 - **Phone**: command RAM AI from your phone through your own private Telegram bot (Settings > Phone). Type a task, get the result back, tap Approve or Decline for sensitive actions. Nothing is opened on your PC; only the one phone you pair can use it.
 - **Honest results**: a task whose send/delete/save did not happen is shown as "NOT fully done" (never a plain "Done"), the same request is never run twice at once, repeating failures stop quickly with a clear report, only one task drives the screen at a time, and WhatsApp chats are read with who said what.
 - **Self-healing**: windows covering the work are minimised and restored afterwards, a failed read repairs the window and retries, a locked PC or a lost connection is waited for (and your phone told), and a short note is learned when something only worked on the second way (Settings shows them).
-- **Update notice**: RAM AI tells you (window, phone, ramai status) when a newer version exists; one button or ramai update installs it.
+- **Update notice**: RAM AI tells you (window, phone, ramai status) when a newer version exists; one button or ramai update installs it. A copy of the current version is saved first; Settings > Go back (or ramai rollback) undoes an update.
 - **Scheduling**: "every weekday at 9:00 ask ChatGPT for copper prices and WhatsApp them to me". Runs while RAM AI is open; it can start with Windows.
 - **Documents**: create and edit Excel, Word and PowerPoint; Power BI guidance; read PDF/DOCX/XLSX/CSV/PPTX.
 - **Code**: PowerShell/cmd and Python in an isolated workspace; installs packages when a task needs them.
