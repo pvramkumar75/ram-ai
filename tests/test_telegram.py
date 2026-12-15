@@ -25,7 +25,7 @@ class FakeTelegram:
         if method == "getUpdates":
             ups, self.updates = self.updates, []
             return httpx.Response(200, json={"ok": True, "result": ups})
-        if method == "sendMessage":
+        if method in ("sendMessage", "sendPhoto", "sendDocument"):
             return httpx.Response(200, json={"ok": True, "result": {"message_id": len(self.calls) + 100}})
         return httpx.Response(200, json={"ok": True, "result": True})
 
@@ -414,3 +414,68 @@ async def test_a_failed_routine_alert_offers_run_again_and_pause(tg, app):
     await paired(tg, app)
     assert await tg.alert("⚠ Scheduled 'x' was not completed.", {"inline_keyboard": [[{"text": "▶ Run again", "callback_data": "sr:abc"}]]})
     assert tg.fake.sent()[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "sr:abc"
+
+
+# ------------------------------------------------------------------ results look right on the phone
+from ramai import tgformat
+
+SUMMARY = """## Mail summary
+
+**2 new mails** <check> & reply
+
+| From | Subject | Amount |
+|------|---------|-------:|
+| Supplier A | PO **4500123** late | ₹4,25,000 |
+| Accounts | Invoice pending | ₹1,18,500.50 |
+
+- Reply to `Supplier A` by **4 pm**
+- See [tracker](https://example.com/t?a=1&b=2)"""
+
+
+def test_markdown_becomes_telegram_formatting():
+    segs = tgformat.split_tables(SUMMARY)
+    assert [k for k, _ in segs] == ["text", "table", "text"]
+    assert segs[1][1][1] == ["Supplier A", "PO **4500123** late", "₹4,25,000"]
+    h = tgformat.to_html(segs[0][1])
+    assert h == "<b>Mail summary</b>\n\n<b>2 new mails</b> &lt;check&gt; &amp; reply"
+    h2 = tgformat.to_html(segs[2][1])
+    assert "• Reply to <code>Supplier A</code> by <b>4 pm</b>" in h2 and '<a href="https://example.com/t?a=1&amp;b=2">tracker</a>' in h2
+    assert "**" not in h + h2 and "|" not in h + h2
+    assert tgformat.split_tables("```\n| a | b |\n|---|---|\n```")[0][0] == "text"     # a table inside a code block stays text
+
+
+def test_tables_become_pictures_and_long_ones_are_split():
+    rows = [["Item", "Qty"]] + [[f"Part {i}", str(i)] for i in range(60)]
+    pics = tgformat.table_png(rows)
+    assert len(pics) == 3 and all(p.startswith(b"\x89PNG") for p in pics)
+    from PIL import Image
+    import io
+    assert Image.open(io.BytesIO(tgformat.table_png([["a"], ["b"]])[0])).width < 1100
+
+
+async def test_a_result_with_a_table_arrives_as_text_picture_text(tg, app):
+    await paired(tg, app)
+    app.db.exec("INSERT INTO tasks(id,instruction,device,state,result,created,updated) VALUES('tskT','summarise mail','d','Completed',?,1,1)",
+                (SUMMARY,))
+    tg.tracked["tskT"] = time.time()
+    await tg.watch_once()
+    kinds = [m for m, _ in tg.fake.calls if m in ("sendMessage", "sendPhoto")]
+    assert kinds == ["sendMessage", "sendPhoto", "sendMessage"]
+    first = tg.fake.sent()[0]
+    assert first["parse_mode"] == "HTML" and first["text"].startswith("✅ Done.") and "<b>Mail summary</b>" in first["text"]
+    assert len(tg.cfg()["results"]) == 3                                    # replying to any of the three follows up
+
+
+async def test_if_telegram_refuses_the_formatting_plain_text_still_arrives(tg, app):
+    await paired(tg, app)
+    good = tg.fake.handler
+
+    def picky(req):
+        body = json.loads(req.content) if req.headers.get("content-type", "").startswith("application/json") else {}
+        if body.get("parse_mode") == "HTML":
+            return httpx.Response(400, json={"ok": False, "description": "Bad Request: can't parse entities"})
+        return good(req)
+
+    tg.client = httpx.AsyncClient(transport=httpx.MockTransport(picky))
+    await tg.send(OWNER, "**Copper** is 912.5", rich=True)
+    assert tg.fake.texts()[-1] == "Copper is 912.5"

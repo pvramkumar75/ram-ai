@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import io
+import json
 import re
 import secrets as pysecrets
 import time
@@ -16,6 +17,7 @@ from typing import Any
 
 import httpx
 
+from . import tgformat
 from .core import redact
 from .policy import PolicyError
 
@@ -47,7 +49,14 @@ MAX_FILES = 5
 
 def chunks(text: str, n: int = 3900, limit: int = 3) -> list[str]:
     text = (text or "").strip() or "(empty)"
-    out = [text[i:i + n] for i in range(0, len(text), n)]
+    out = []
+    while text:                      # cut at a line break where possible, so formatting is not split mid-line
+        cut = n if len(text) > n else len(text)
+        if cut < len(text):
+            nl = text.rfind("\n", n // 2, n)
+            cut = nl + 1 if nl > 0 else n
+        out.append(text[:cut])
+        text = text[cut:]
     if len(out) > limit:
         out = out[:limit]
         out[-1] = out[-1][: n - 30] + "\n… (trimmed; full text is on the PC)"
@@ -76,6 +85,7 @@ class Telegram:
         self.tracked: dict[str, float] = {}      # task id -> time started (tasks that came from the phone)
         self.shown: dict[str, dict] = {}         # approval id -> {"mid", "text", "kind"} messages still waiting on the phone
         self._typing = 0.0
+        self.last_mids: list[int] = []
         self._rejected_at = 0.0
 
     # ------------------------------------------------------------------ plumbing
@@ -100,7 +110,8 @@ class Telegram:
         try:
             kw: dict[str, Any] = {"timeout": timeout}
             if files:
-                kw["data"], kw["files"] = {k: str(v) for k, v in (params or {}).items()}, files
+                kw["data"] = {k: json.dumps(v) if isinstance(v, (dict, list)) else str(v) for k, v in (params or {}).items()}
+                kw["files"] = files
             else:
                 kw["json"] = params or {}
             r = await self.client.post(f"{API}/bot{tok}/{method}", **kw)
@@ -113,15 +124,46 @@ class Telegram:
             raise PolicyError(f"Telegram: {d.get('description') or r.status_code}")
         return d["result"]
 
-    async def send(self, chat: int, text: str, markup: dict | None = None, **extra) -> int | None:
-        mid = None
-        parts = chunks(text)
-        for i, part in enumerate(parts):
-            p: dict[str, Any] = {"chat_id": chat, "text": part, "disable_web_page_preview": True, **extra}
-            if markup and i == len(parts) - 1:
-                p["reply_markup"] = markup
-            mid = (await self._call("sendMessage", p))["message_id"]
-        return mid
+    async def send(self, chat: int, text: str, markup: dict | None = None, rich: bool = False, **extra) -> int | None:
+        """rich=True (task results and alerts): markdown becomes Telegram formatting and tables become table pictures.
+        The message ids sent are kept in self.last_mids; the last one is returned."""
+        if not rich:
+            parts: list[tuple[str, Any]] = [("plain", c) for c in chunks(text)]
+        else:
+            parts = []
+            for kind, val in tgformat.split_tables(text):
+                if kind == "text":
+                    parts += [("md", c) for c in chunks(val)]
+                    continue
+                try:
+                    pics = tgformat.table_png(val)
+                    parts += [("photo", p) for p in pics]
+                    shown = len(pics) * tgformat.ROWS_PER_PICTURE
+                    if len(val) - 1 > shown:
+                        parts.append(("plain", f"(First {shown} of {len(val) - 1} rows shown. The full table is on the PC.)"))
+                except Exception:
+                    parts += [("md", c) for c in chunks(tgformat.table_text(val))]
+            parts = parts or [("plain", "(empty)")]
+        mids: list[int] = []
+        for i, (kind, val) in enumerate(parts):
+            mk = markup if i == len(parts) - 1 else None
+            if kind == "photo":
+                p: dict[str, Any] = {"chat_id": chat, **({"reply_markup": mk} if mk else {})}
+                r = await self._call("sendPhoto", p, files={"photo": ("table.png", val, "image/png")}, timeout=60)
+            else:
+                p = {"chat_id": chat, "text": val, "disable_web_page_preview": True, **extra, **({"reply_markup": mk} if mk else {})}
+                if kind == "md":
+                    try:
+                        r = await self._call("sendMessage", {**p, "text": tgformat.to_html(val), "parse_mode": "HTML"})
+                    except PolicyError as e:
+                        if "parse" not in str(e).lower() and "entit" not in str(e).lower():
+                            raise
+                        r = await self._call("sendMessage", {**p, "text": tgformat.plain(val)})   # formatting refused: plain text
+                else:
+                    r = await self._call("sendMessage", p)
+            mids.append(r["message_id"])
+        self.last_mids = mids
+        return mids[-1] if mids else None
 
     async def alert(self, text: str, markup: dict | None = None) -> bool:
         """A short notice to the paired phone (PC locked, schedule failed, update available). Never raises."""
@@ -129,7 +171,7 @@ class Telegram:
         if not chat or not self.token():
             return False
         try:
-            await self.send(chat, text, markup)
+            await self.send(chat, text, markup, rich=True)
             return True
         except PolicyError:
             return False
@@ -538,9 +580,9 @@ class Telegram:
                         "Cancelled": "⏹ Cancelled."}[row["state"]]
                 files = self.task_files(tid) if row["state"] != "Cancelled" else []
                 markup = {"inline_keyboard": [[{"text": f"📎 Send me the files ({len(files)})", "callback_data": f"fs:{tid}"}]]} if files else None
-                mid = await self.send(chat, body.strip(), markup)           # only forgotten once it really went out
-                if mid and row["state"] != "Cancelled":
-                    self.save(results=((self.cfg().get("results") or []) + [[mid, tid]])[-40:])
+                mid = await self.send(chat, body.strip(), markup, rich=True)   # only forgotten once it really went out
+                if mid and row["state"] != "Cancelled":      # replying to any part of the result follows up on it
+                    self.save(results=((self.cfg().get("results") or []) + [[m, tid] for m in self.last_mids])[-60:])
                 self.unfollow(tid)
         pend = self.app.approvals.pending()
         ids = {a["id"] for a in pend}
