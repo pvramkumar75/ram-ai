@@ -28,6 +28,9 @@ Windows Firewall: allow inbound TCP 8766 **only on the Tailscale interface/profi
 - Delete = Recycle Bin. Overwrite/move/send/transfer/remember always ask.
 - Audit log: Settings → History; retention 90 days by default; Clear history/Export available.
 
+### Hands-free voice and privacy
+Edge turns your speech into text with its online speech service, so what the microphone hears while hands-free is on leaves this PC. Turn it off in meetings; it turns itself off after 3 quiet minutes. Replies use a voice installed on this PC when there is one for the language, otherwise Edge's online voice. Untick "Speak replies" to keep results off the speakers.
+
 ## 7. Troubleshooting
 | Problem | Fix |
 |---|---|
@@ -35,12 +38,14 @@ Windows Firewall: allow inbound TCP 8766 **only on the Tailscale interface/profi
 | "Invalid API key (401)" | Re-enter the key in Settings |
 | Model not found | Settings → Test & list models → copy a listed name |
 | Click refused: "No recent screenshot" | Expected; the agent must screenshot first |
+| Hands-free hears nothing | Allow the microphone for RAM AI in Edge, and in Windows Settings > Privacy > Microphone. Check the voice language in Settings > General |
+| Ctrl+Alt+H does nothing | Another program may own that shortcut: use the Hands-free button |
 | Port 8765 busy | set `RAM_AI_PORT` env var |
 | Peer "offline" | Check Tailscale up, target "Start listening", firewall rule, same port |
 | Pairing refused | Code is single-use, 10 min, 3 attempts — generate a new one |
 | WhatsApp "UI not recognised" | WhatsApp changed; do the step manually |
 
 ## 8. Known limitations
-- No voice input yet.
+- Hands-free voice cannot hear you while it is speaking. Press Esc (or Ctrl+Alt+H) to make it stop talking.
 - Scheduled tasks run only while RAM AI is open (it can start with Windows).
 - Screen control works on the main display; very unusual app layouts may need you to finish a step by hand.

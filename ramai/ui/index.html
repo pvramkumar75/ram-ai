@@ -6,7 +6,7 @@
 <title>RAM AI</title>
 <meta name="description" content="RAM AI, a desktop agent that works in your Windows apps and asks before it sends, deletes or overwrites.">
 <script>try { var t = localStorage.getItem("ramai-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}</script>
-<link rel="stylesheet" href="style.css?v=22">
+<link rel="stylesheet" href="style.css?v=23">
 </head>
 <body>
 <aside id="side">
@@ -50,13 +50,16 @@
       </div>
     </div>
     <div id="tkbar" class="tkbar" hidden><span class="tki"><svg class="i" aria-hidden="true"><use href="icons.svg#hand"/></svg></span><span id="tkmsg"></span><span class="spacer"></span><button id="tkresume">Resume now</button></div>
+    <div id="hfbar" class="tkbar" hidden><span class="tki"><svg class="i" aria-hidden="true"><use href="icons.svg#mic"/></svg></span><span id="hfmsg" role="status"></span><span class="spacer"></span><button id="hfhush" type="button" class="ghost" hidden title="Stop talking (Esc)">Quiet</button><label class="tog"><input type="checkbox" id="hfsay" checked> Speak replies</label></div>
     <form id="form">
+      <div id="steerbar" hidden><span id="steer-text"></span><button type="button" id="steer-sw" class="ghost"></button></div>
       <label class="sr" for="instr">Your task for RAM AI</label>
       <textarea id="instr" rows="2" placeholder="Give RAM AI a task or ask a follow-up"></textarea>
       <div class="form-row">
         <button type="button" id="mode" class="ghost" aria-haspopup="true" aria-expanded="false" aria-controls="mode-menu"><svg class="i" aria-hidden="true"><use href="icons.svg#shield-check"/></svg><span id="mode-name"></span><svg class="i" aria-hidden="true"><use href="icons.svg#chevron-down"/></svg></button>
         <button type="button" id="folders" class="ghost" title="Which folders RAM AI may read or change"><svg class="i" aria-hidden="true"><use href="icons.svg#folder-open"/></svg><span>Folder access</span></button>
         <span class="spacer"></span>
+        <button type="button" id="hf" class="ghost" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="icons.svg#mic"/></svg><span>Hands-free</span></button>
         <button type="button" id="mic" title="HOLD to speak your task (or hold Ctrl+M); let go to send" aria-label="Hold to speak"><svg class="i" aria-hidden="true"><use href="icons.svg#mic"/></svg></button>
         <button type="submit" id="send"><svg class="i" aria-hidden="true"><use href="icons.svg#send-horizontal"/></svg>Send</button>
       </div>
@@ -143,6 +146,6 @@
 </div></div>
 
 <div id="toast"></div>
-<script src="app.js?v=28"></script>
+<script src="app.js?v=29"></script>
 </body>
 </html>

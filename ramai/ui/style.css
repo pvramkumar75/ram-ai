@@ -367,6 +367,18 @@ button.ghost.act:hover { background: var(--color-brand-soft); color: var(--color
   background: var(--color-check); color: var(--color-ink); border: var(--rule-hair) solid var(--color-check-line); border-radius: var(--radius); font-size: var(--text-sm); }
 .tkbar[hidden] { display: none; }
 .tkbar .tki { display: inline-flex; color: var(--color-warn); }
+#hfbar { flex-wrap: wrap; border-color: var(--color-error); }
+#hfbar .tki { color: var(--color-error); animation: breathe 1.2s ease-in-out infinite; }
+#hfbar.talk { border-color: var(--color-brand); }
+#hfbar.talk .tki { color: var(--color-brand); animation: none; }
+#hfbar #hfmsg { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+#hfbar .tog, #hfbar button { flex: 0 0 auto; }
+#hf.on { color: var(--color-error); }
+#steerbar { display: flex; align-items: center; gap: var(--space-sm); padding: 0 var(--space-xs); color: var(--color-muted); font-size: var(--text-sm); }
+#steerbar[hidden] { display: none; }
+#steer-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#steer-sw { flex: 0 0 auto; }
+.you { display: flex; gap: var(--space-xs); align-items: flex-start; width: fit-content; max-width: 100%; margin: var(--space-xs) 0; padding: var(--space-xs) var(--space-sm); background: var(--color-brand-soft); border-radius: var(--radius); font-size: var(--text-sm); overflow-wrap: anywhere; }
 
 /* ------------------------------------------------------------------ schedules, history, settings */
 main#view-hist, main#view-set, main#view-sched { flex: 1; overflow: auto; padding: var(--space-lg) var(--space-md); }

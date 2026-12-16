@@ -280,6 +280,19 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
     async def cancel(tid: str):
         return {"cancelled": app.orchestrator.cancel(tid)}
 
+    @api.post("/api/tasks/{tid}/steer")
+    async def steer(tid: str, body: dict = Body(...)):
+        """Correct a task while it runs. Never approves anything; a spoken correction also ends pre-approval for that task."""
+        try:
+            return app.orchestrator.steer(tid, str(body.get("text", "")), spoken=bool(body.get("spoken")))
+        except ValueError as e:
+            err(e, 409)
+
+    @api.get("/api/voice/hotkey")
+    async def voice_hotkey(after: int = -1):
+        """Waits (up to 25 s) for the hands-free shortcut, so the window reacts at once even in the background."""
+        return await app.voice_key.wait(after)
+
     @api.post("/api/stop")
     async def stop():
         app.orchestrator.emergency_stop()

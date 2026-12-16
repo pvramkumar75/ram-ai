@@ -32,6 +32,8 @@ Anything that sends, deletes, overwrites or runs code waits for your OK.
   To change a mail or message first, type what to change on the card and press **Ask for this change**.
 - The button under the task box sets what ONE task may do: **Ask before sending** (normal), **Pre-approved**, or **Full access** (any folder).
   It switches back after each task. Words typed or pasted in the task box no longer lift limits.
+- While a task runs, the task box changes THAT task ("only for November"). Press **New task instead** for something separate.
+- **Hands-free** (or **Ctrl+Alt+H** in any app): just talk, and it talks back. A spoken yes never sends or deletes; press the button.
 - **Stop** button or **Ctrl+Alt+Q** stops everything immediately.
 - **Schedules** tab: "every weekday at 9:00 do X and email it to Y" — or just ask the agent to schedule it.
 

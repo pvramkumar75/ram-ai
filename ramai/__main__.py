@@ -90,7 +90,8 @@ def main() -> None:
     token = os.environ.get("RAM_AI_TEST_TOKEN") or secrets.token_urlsafe(32)  # override is for automated tests only
     api = create_api(app, token, PORT)
 
-    start_hotkey(app.orchestrator.emergency_stop, app.takeover)
+    app.voice_key.open_window = lambda: open_ui(f"http://{HOST}:{PORT}/#token={token}")
+    start_hotkey(app.orchestrator.emergency_stop, app.takeover, app.voice_key)
     if app.settings.get("remote", {}).get("enabled"):
         try:
             app.remote_server.start()

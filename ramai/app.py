@@ -80,20 +80,76 @@ class Indicator:
         self.visible = False
 
 
-def start_hotkey(callback, takeover=None) -> threading.Thread | None:
-    """Global hotkeys: Ctrl+Alt+Q emergency stop; Ctrl+Alt+P take control / resume (pause the agent while you fix something)."""
+class VoiceKey:
+    """Ctrl+Alt+H: tells the RAM AI window to switch hands-free voice on or off. Pressed with no window open, it opens one."""
+
+    FRESH = 12.0     # a window that opens this soon after the press still reacts to it
+
+    def __init__(self, app=None):
+        self.app = app
+        self.n, self.at, self.ok = 0, 0.0, False      # ok: Windows gave us the shortcut (another program may own it)
+        self.waiting, self.seen = 0, 0.0              # windows listening right now / when one last was
+        self.open_window = None                       # set at start-up
+
+    def press(self) -> None:
+        """Called on the hotkey thread."""
+        here = self.waiting > 0 or time.monotonic() - self.seen < 3
+        self.n, self.at = self.n + 1, time.monotonic()
+        try:
+            if here:
+                self._show()
+            elif self.open_window:
+                self.open_window()
+        except Exception:
+            pass
+
+    def _show(self) -> None:
+        """The microphone must never be on unseen: bring a minimised window back, without taking the keyboard."""
+        dock = getattr(self.app, "dock", None)
+        if dock and dock.ramai:
+            dock.reveal()
+            return
+        from . import uia
+
+        for h, _t in uia.windows():
+            if uia.is_ramai_window(h) and uia.classname(h) != "TkTopLevel" and ctypes.windll.user32.IsIconic(h):
+                ctypes.windll.user32.ShowWindow(h, 4)      # SW_SHOWNOACTIVATE
+
+    async def wait(self, after: int, seconds: float = 25.0) -> dict:
+        if after < 0:       # a window that has just opened
+            self.seen = time.monotonic()
+            return {"n": self.n, "ok": self.ok, "pressed": bool(self.n) and time.monotonic() - self.at < self.FRESH}
+        self.waiting += 1
+        try:
+            end = time.monotonic() + seconds
+            while self.n == after and time.monotonic() < end:
+                await asyncio.sleep(0.1)
+        finally:
+            self.waiting -= 1
+            self.seen = time.monotonic()
+        return {"n": self.n, "ok": self.ok, "pressed": self.n != after}
+
+
+def start_hotkey(callback, takeover=None, voice_key=None) -> threading.Thread | None:
+    """Global hotkeys: Ctrl+Alt+Q emergency stop; Ctrl+Alt+P take control / resume (pause the agent while you fix something);
+    Ctrl+Alt+H hands-free voice on / off."""
 
     def run():
         u = ctypes.windll.user32
         if not u.RegisterHotKey(None, 1, 0x0001 | 0x0002 | 0x4000, ord("Q")):  # ALT|CTRL|NOREPEAT
             return
         u.RegisterHotKey(None, 2, 0x0001 | 0x0002 | 0x4000, ord("P"))
+        if voice_key is not None:
+            voice_key.ok = bool(u.RegisterHotKey(None, 3, 0x0001 | 0x0002 | 0x4000, ord("H")))
         msg = wintypes.MSG()
         while u.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
             if msg.message == 0x0312:
                 if msg.wParam == 2:
                     if takeover is not None:
                         takeover.set_paused(not takeover.paused)
+                elif msg.wParam == 3:
+                    if voice_key is not None:
+                        voice_key.press()
                 else:
                     callback()
 
@@ -114,6 +170,7 @@ class App:
         from .takeover import Takeover
 
         self.takeover = Takeover(self)
+        self.voice_key = VoiceKey(self)
         from .dock import Dock
 
         self.dock = Dock(self)

@@ -40,6 +40,8 @@ Open a **new** terminal after installing so `ramai` is on your PATH.
 - **WhatsApp** ("message"/"msg"; desktop app, else WhatsApp Web): find a chat, send formatted messages.
 - **Short names**: say "mail KVR" or "message Suresh" - initials, first names, nicknames and the part of an address before @ are matched to the right person. If several match, the one you interact with most is picked and shown on the approval card. Every confirmed send teaches RAM AI that short form.
 - **Voice**: HOLD 🎤 (or Ctrl+M) while you speak, let go to send; Indian English by default, Hindi/Telugu/Tamil and more in Settings. Terminal: `ramai voice`.
+- **Hands-free voice**: press Hands-free (or Ctrl+Alt+H in any app) and just talk. RAM AI keeps listening, says short replies aloud and tells you when it needs you. Say "stop" to stop the task, "pause" / "resume", or "stop listening" to turn it off. A spoken yes never sends, deletes or overwrites anything: you press the button.
+- **Change a task while it runs**: type or say what should be different ("make it Friday instead"). RAM AI drops what it was planning and carries on with the change; a message waiting for your approval is held back and prepared again. Choose "New task instead" to start something separate.
 - **Side by side while working**: during a task RAM AI docks on the right edge of the screen (on top) and the apps it works in are kept on the left, so you always see both. Turn off in Settings > General.
 - **Take control mid-task**: just use your mouse/keyboard to fix something - RAM AI pauses, waits until you stop, looks at the screen again and carries on. Or press 🖐 Take control (Ctrl+Alt+P) and Resume when done.
 - **Phone**: command RAM AI from your phone through your own private Telegram bot (Settings > Phone). Type a task, get the result back, tap Approve or Decline for sensitive actions. /schedules runs, pauses or resumes routines; reply to a result to follow up; tap 'Send me the files' to get what a task made. Results arrive formatted, with tables as table pictures. Nothing is opened on your PC; only the one phone you pair can use it.
@@ -52,7 +54,7 @@ Open a **new** terminal after installing so `ramai` is on your PATH.
 - **Any app**: screenshots, OCR, UI Automation, mouse and keyboard, with a live view of what the agent is doing.
 - **Two PCs**: pair an office and a personal PC over pinned TLS.
 
-Emergency stop: **Ctrl+Alt+Q** or the red STOP button. Take control / resume: **Ctrl+Alt+P**.
+Emergency stop: **Ctrl+Alt+Q** or the red STOP button. Take control / resume: **Ctrl+Alt+P**. Hands-free voice: **Ctrl+Alt+H**.
 
 ## Security in short
 
