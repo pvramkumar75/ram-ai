@@ -214,3 +214,122 @@ def press_send(h: int) -> dict:
     title = wu.window_title(wu.user32.GetForegroundWindow())
     return {"sent": "uncertain", "how": how, "warning": f"The message window is still open (front window: '{title}'). Outlook may need you to "
             "pick a recipient or confirm something. Check the window; do NOT resend automatically."}
+
+
+# ------------------------------------------------------------------ Outlook's own address book (Ctrl+Shift+B)
+AB_FIELDS = ("Name", "Title", "Business Phone", "Location", "Department", "Company", "Email Address", "Alias", "Office")
+_AB_SPLIT = None
+
+
+def parse_ab_row(text: str) -> dict | None:
+    """One address book row as Windows reads it: 'Name A Satish, Title Manager, Location , Email Address a@b.com, Alias x'
+    -> {'name', 'email', 'title', 'department', 'company'}. None when it has no name or no email address."""
+    import re
+
+    global _AB_SPLIT
+    if _AB_SPLIT is None:
+        _AB_SPLIT = re.compile(r",\s(?=(?:" + "|".join(re.escape(f) for f in AB_FIELDS) + r")\b)")
+    d = {}
+    for part in _AB_SPLIT.split(text or ""):
+        for f in AB_FIELDS:
+            if part == f or part.startswith(f + " "):
+                d[f] = part[len(f):].strip()
+                break
+    em = re.search(r"[\w.+'-]+@[\w-]+(?:\.[\w-]+)+", d.get("Email Address", ""))
+    if not d.get("Name") or not em:
+        return None
+    return {"name": d["Name"], "email": em.group(0), "title": d.get("Title", ""), "department": d.get("Department", ""),
+            "company": d.get("Company", "")}
+
+
+def _main_window():
+    for h, t in wu.windows():
+        if t.endswith("- Outlook") and wu.classname(h) == "rctrl_renwnd32":
+            return h
+    return None
+
+
+def _ab_window():
+    for h, t in wu.windows():
+        if t.startswith("Address Book"):
+            return h
+    return None
+
+
+def address_book_search(name: str, limit: int = 10, budget: float = 8.0) -> list[dict] | None:
+    """Search Outlook's address book for a name, the way a person types it into its search box ('More columns' search,
+    then Go), and read the matches from the list - names and addresses as Outlook shows them, no protected properties,
+    so no security prompt. [] = searched, nobody matched. None = could not search (Outlook not open or busy)."""
+    import pyautogui
+
+    q = " ".join((name or "").split())[:60]
+    if len(q) < 2:
+        return []
+    ab, opened = _ab_window(), False
+    if not ab:
+        ol = _main_window()
+        if not ol:
+            return None
+        wu.focus_window(ol)
+        if not wu.wait_for(lambda: wu.user32.GetForegroundWindow() == ol, 2.0, 0.05):
+            return None
+        pyautogui.hotkey("ctrl", "shift", "b")
+        opened = True
+        ab = wu.wait_for(_ab_window, 6, 0.15)
+        if not ab:
+            return None
+    u, U = wu.uia(), wu.U
+    t0 = time.time()
+    try:
+        root = wu.root(ab)
+        more = wu.find_first(root, name="More columns")
+        if more:
+            more.GetCurrentPattern(U.UIA_SelectionItemPatternId).QueryInterface(U.IUIAutomationSelectionItemPattern).Select()
+        box = wu.find_first(root, ctype="edit")
+        go = wu.find_first(root, name="Go", ctype="button")
+        if not box or not go:
+            return None
+        box.GetCurrentPattern(U.UIA_ValuePatternId).QueryInterface(U.IUIAutomationValuePattern).SetValue(q)
+        go.GetCurrentPattern(U.UIA_InvokePatternId).QueryInterface(U.IUIAutomationInvokePattern).Invoke()
+
+        def rows():
+            arr = root.FindAll(U.TreeScope_Descendants, u.CreatePropertyCondition(U.UIA_ControlTypePropertyId, U.UIA_ListItemControlTypeId))
+            return [arr.GetElement(i).CurrentName or "" for i in range(arr.Length)]
+
+        time.sleep(0.6)
+        last, got = None, []
+        while time.time() - t0 < budget:
+            if _no_match_popup():                   # Outlook says nobody matched
+                return []
+            got = rows()
+            if got == last:
+                break
+            last = got
+            time.sleep(0.4)
+        out, seen = [], set()
+        for r in got:
+            p = parse_ab_row(r)
+            if p and p["email"].lower() not in seen:
+                seen.add(p["email"].lower())
+                out.append(p)
+        return out[:limit]
+    except Exception:
+        return None
+    finally:
+        if opened:
+            _no_match_popup()
+            wu.user32.PostMessageW(ab, 0x0010, 0, 0)   # WM_CLOSE: the address book goes away again
+
+
+def _no_match_popup() -> bool:
+    """Close Outlook's 'no entries match' message if it appeared. True if there was one."""
+    for h, t in wu.windows():
+        if t == "Microsoft Outlook" and wu.classname(h) == "#32770":
+            try:
+                txt = " ".join(wu.name_of(e) for e in wu.find_all(wu.root(h), ctype="text")).lower()
+            except Exception:
+                txt = ""
+            if "no entries" in txt or "not found" in txt or "could not find" in txt or "no match" in txt:
+                wu.user32.PostMessageW(h, 0x0010, 0, 0)
+                return True
+    return False

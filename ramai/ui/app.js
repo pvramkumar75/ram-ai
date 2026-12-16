@@ -460,8 +460,59 @@ function renderApprovals(list, remote) {
     el.querySelector(".ans")?.focus();
   }
   if (list.length) scrollDown();
-  if (!remote) hfApprovals(list);
+  if (!remote) { hfApprovals(list); renderMiniAp(list); }
 }
+
+// ---------------------------------------------------------------- the small window while a task runs (Settings: work_view)
+// The server shrinks the RAM AI window; any window this small shows only the mini layout: what the agent is doing, an
+// approval card, Talk, Pause and Stop. Clicking the top line opens the full window again.
+const isMini = () => window.innerWidth < 560 && window.innerHeight < 440;
+let miniTall = null, miniApId = "";
+function miniStatus() {
+  const act = activeTasks(), t = act[act.length - 1];
+  if (!t) return "RAM AI · nothing running";
+  if (pendingAps.length) return "Waiting for you";
+  const last = [...(t.events || [])].reverse().find(e => e.event === "tool_call");
+  if (last) { try { return stepLabel(last.tool, parse(last.data).args); } catch { } }
+  return "Working · " + short(t.instruction, 60);
+}
+function syncMini() {
+  const on = isMini();
+  document.body.classList.toggle("mini", on); $("#mini").hidden = !on;
+  if (!on) return;
+  const txt = miniStatus();
+  if ($("#mini-text").textContent !== txt) { $("#mini-text").textContent = txt; $("#mini-top").title = "Open the full RAM AI window · " + txt; }
+  $("#mini-hold").classList.toggle("on", $("#takectl").classList.contains("on"));
+  $("#mini-hold span").textContent = $("#takectl").classList.contains("on") ? "Resume" : "Pause";
+  $("#mini-stop").disabled = !activeTasks().length;
+}
+function renderMiniAp(list) {
+  const a = list[0], box = $("#mini-ap");
+  const tall = !!a;
+  if (tall !== miniTall && (isMini() || miniTall === true)) { miniTall = tall; api("/view", "POST", { tall }).catch(() => { }); }
+  if (!a) { box.hidden = true; box.innerHTML = ""; miniApId = ""; syncMini(); return; }
+  if (miniApId === a.id + a.summary) return; miniApId = a.id + a.summary;
+  const [ask, yes] = a.kind === "question" ? ["Question for you", "Answer"] : askFor(a.tool);
+  const final = /Reversible: NO/.test(a.summary), inline = a.kind !== "question" && !final && !["pair_device", "remember"].includes(a.tool);
+  box.innerHTML = `<div class="tag" role="alert">${IC(a.kind === "question" ? "message-circle-question" : "shield-alert")}${esc(ask)}${list.length > 1 ? ` (1 of ${list.length})` : ""}</div>
+    <pre>${esc(a.summary)}</pre>
+    <div class="row">${inline ? `<button data-d="approve">${esc(yes)}</button><button class="ghost" data-d="reject">Don’t do it</button>` : ""}
+    <button class="ghost" data-open="1">${inline ? "More" : a.kind === "question" ? "Open to answer" : "Open to review"}</button></div>`;
+  box.hidden = false;
+  box.querySelectorAll("button").forEach(b => b.onclick = async () => {
+    if (b.dataset.open) return openFull();
+    try { await api("/approvals/" + a.id, "POST", { decision: b.dataset.d, scope: "once" }); box.hidden = true; miniApId = ""; apKey = ""; }
+    catch (e) { toast(e.message); }
+  });
+  syncMini();
+}
+async function openFull() { try { await api("/view", "POST", { view: "full" }); } catch (e) { toast(e.message); } }
+$("#mini-top").onclick = openFull;
+$("#mini-stop").onclick = stopAll;
+$("#mini-hold").onclick = () => $("#takectl").click();
+$("#tomini").onclick = async () => { try { await api("/view", "POST", { view: "mini" }); } catch (e) { toast(e.message); } };
+window.addEventListener("resize", () => { syncMini(); if (isMini()) { miniApId = ""; renderMiniAp(pendingAps); } });
+setInterval(syncMini, 1000);
 
 // ---------------------------------------------------------------- what this ONE task may do without asking
 const MODES = [["ask", "Ask before sending", "Reads freely in your allowed folders. Stops before it sends, deletes or overwrites."],
@@ -499,7 +550,7 @@ function syncWork() {
   const act = activeTasks(), busy = act.length > 0, t = act[act.length - 1], held = $("#takectl").classList.contains("on");
   document.body.classList.toggle("working", busy); document.body.classList.toggle("watching", busy || peek || !!remoteSel());
   document.body.classList.toggle("nopanel", !panel);
-  $("#stop").hidden = !busy; $("#takectl").hidden = !busy && !held; $("#nowbar").hidden = !busy; $("#conv-title").hidden = busy;
+  $("#stop").hidden = !busy; $("#takectl").hidden = !busy && !held; $("#tomini").hidden = !busy || isMini(); $("#nowbar").hidden = !busy; $("#conv-title").hidden = busy;
   if (busy) $("#now-text").textContent = (t.state === "Awaiting approval" ? "Waiting for you" : "Working") + " · " + short(t.instruction, 70);
   if (!act.some(steerable)) asNew = false;
   const can = !remoteSel() && act.some(steerable), tgt = steerTarget();
@@ -585,7 +636,7 @@ setInterval(() => { if (activeTasks().length || !$("#tkbar").hidden || $("#takec
 // ---------------------------------------------------------------- voice input: HOLD 🎤 (or Ctrl+M) while you speak, let go to send
 // Edge speech recognition (no Windows setting needed); Windows speech as a fallback.
 const voice = { rec: null, held: false, via: "", base: "", finalText: "", interim: "", failed: false, t0: 0 };
-function micUI(on) { $("#mic").classList.toggle("on", on); $("#instr").classList.toggle("listening", on); $("#mic").innerHTML = on ? "Listening" : IC("mic"); }
+function micUI(on) { $("#mini-mic").classList.toggle("on", on); $("#mini-mic span").textContent = on ? "Listening" : "Talk"; $("#mic").classList.toggle("on", on); $("#instr").classList.toggle("listening", on); $("#mic").innerHTML = on ? "Listening" : IC("mic"); }
 function showVoiceText() { $("#instr").value = (voice.base + " " + voice.finalText + voice.interim).replace(/\s+/g, " ").trim(); }
 async function voiceServer() {   // Windows' own recognizer: one sentence, then sends
   micUI(true); toast("Listening… (Windows speech)", 6000);
@@ -644,6 +695,10 @@ const micBtn = $("#mic");
 micBtn.addEventListener("pointerdown", e => { if (e.button !== 0) return; e.preventDefault(); try { micBtn.setPointerCapture(e.pointerId); } catch { } startHold("pointer"); });
 for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) micBtn.addEventListener(ev, () => { if (voice.via === "pointer") endHold(); });
 micBtn.addEventListener("contextmenu", e => e.preventDefault());
+const miniMic = $("#mini-mic");   // the small window's Talk button: the same hold-to-speak as the big one
+miniMic.addEventListener("pointerdown", e => { if (e.button !== 0) return; e.preventDefault(); try { miniMic.setPointerCapture(e.pointerId); } catch { } startHold("pointer"); });
+for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) miniMic.addEventListener(ev, () => { if (voice.via === "pointer") endHold(); });
+miniMic.addEventListener("contextmenu", e => e.preventDefault());
 document.addEventListener("keydown", e => { if (e.ctrlKey && !e.altKey && (e.key === "m" || e.key === "M")) { e.preventDefault(); if (!e.repeat) startHold("key"); } });
 document.addEventListener("keyup", e => { if (voice.via === "key" && voice.held && (e.key === "m" || e.key === "M" || e.key === "Control")) endHold(); });
 window.addEventListener("blur", () => endHold());
@@ -1029,7 +1084,10 @@ async function renderSettings() {
     <div class="row"><label class="muted" style="flex:0 0 auto">Voice language</label><select id="g-vlang">${[["en-IN", "English (India)"], ["en-US", "English (US)"], ["en-GB", "English (UK)"], ["hi-IN", "Hindi"], ["te-IN", "Telugu"], ["ta-IN", "Tamil"], ["kn-IN", "Kannada"], ["ml-IN", "Malayalam"], ["mr-IN", "Marathi"], ["bn-IN", "Bengali"], ["gu-IN", "Gujarati"]].map(([v, n]) => `<option value="${v}" ${v === (s.voice_lang || "en-IN") ? "selected" : ""}>${n}</option>`).join("")}</select>
       <span class="muted small" style="flex:0 0 auto">Hold the mic button (or Ctrl+M) while you speak, let go to send</span></div>
     <p class="muted small">Hands-free: press Hands-free under the task box, or Ctrl+Alt+H in any app, and just talk. Say “stop” to stop the task and “stop listening” to turn it off. A spoken yes never sends or deletes anything: you press the button. Edge turns your speech into text online. Replies use a voice on this PC when there is one for the language, otherwise Edge's online voice.</p>
-    <div class="row"><label class="tog"><input type="checkbox" id="g-dock" ${s.dock_while_working !== false ? "checked" : ""}> While a task runs, keep RAM AI on the right edge of the screen and the apps it works in on the left, so the work never hides this page</label></div>
+    <div class="row"><label for="g-dock">While a task runs</label><select id="g-dock">
+      <option value="mini" ${s.dock_while_working !== false && s.work_view !== "side" ? "selected" : ""}>RAM AI becomes a small window you can move (Talk, approvals, Stop); click it to open the full window</option>
+      <option value="side" ${s.dock_while_working !== false && s.work_view === "side" ? "selected" : ""}>RAM AI on the right edge, the apps it works in on the left</option>
+      <option value="off" ${s.dock_while_working === false ? "selected" : ""}>Leave the RAM AI window as it is</option></select></div>
     <div class="row"><label class="tog"><input type="checkbox" id="g-route" ${s.tool_routing !== false ? "checked" : ""}> Send the AI only the tools each task needs (faster and cheaper). Turn off to send all tools every time</label></div>
     <div class="row"><label class="tog"><input type="checkbox" id="g-routine" ${s.auto_routine !== false ? "checked" : ""}> Don't ask for routine steps: commands that only look (date, running programs, memory, which files exist) and opening a document from your folders. Changing, deleting, sending and reading inside files still ask</label></div>
     <div class="row"><label class="tog"><input type="checkbox" id="g-upd" ${s.update_check !== false ? "checked" : ""}> Tell me when a new version of RAM AI is available</label><button class="ghost" id="g-updnow">Check now</button></div>
@@ -1098,7 +1156,7 @@ async function renderSettings() {
   el.querySelectorAll("[data-unpair]").forEach(a => a.onclick = guard(async e => { e?.preventDefault?.(); await api("/peers/" + a.dataset.unpair, "DELETE"); renderSettings(); loadDevices(); }));
   $("#g-usave").onclick = guard(async () => { await api("/settings", "POST", { user_name: $("#g-user").value.trim() }); toast("Saved"); });
   $("#g-save").onclick = guard(async () => { await api("/settings", "POST", { device_name: $("#g-name").value }); renderSettings(); });
-  $("#g-dock").onchange = guard(async () => { await api("/settings", "POST", { dock_while_working: $("#g-dock").checked }); toast("Saved"); });
+  $("#g-dock").onchange = guard(async () => { const v = $("#g-dock").value; await api("/settings", "POST", v === "off" ? { dock_while_working: false } : { dock_while_working: true, work_view: v }); toast("Saved. It applies from the next task."); });
   $("#g-vlang").onchange = guard(async () => { await api("/settings", "POST", { voice_lang: $("#g-vlang").value }); S.settings.voice_lang = $("#g-vlang").value; toast("Voice language saved"); });
   $("#g-route").onchange = guard(async () => { await api("/settings", "POST", { tool_routing: $("#g-route").checked }); toast("Saved"); });
   $("#g-routine").onchange = guard(async () => { await api("/settings", "POST", { auto_routine: $("#g-routine").checked }); toast("Saved"); });

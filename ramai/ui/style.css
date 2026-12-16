@@ -472,3 +472,24 @@ pre#audit { max-height: 360px; overflow: auto; padding: var(--space-sm); backgro
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---------------------------------------------------------------- the small window while a task runs (work_view = mini) */
+#mini { display: none; }
+body.mini > *:not(#mini):not(.toast):not(#toast) { display: none !important; }
+body.mini { overflow: hidden; background: var(--color-paper); }
+body.mini #mini { display: flex; flex-direction: column; gap: var(--space-xs); height: 100vh; box-sizing: border-box; padding: var(--space-xs) var(--space-sm) var(--space-sm); }
+#mini-top { justify-content: flex-start; gap: var(--space-xs); min-height: 34px; padding: 0 var(--space-xs); border-color: transparent; font-weight: 500; text-align: left; }
+#mini-top #mini-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#mini-top svg { transform: rotate(180deg); opacity: 0.7; }
+#mini-top .spin { flex: 0 0 auto; }
+body.mini:not(.working) #mini-top .spin { visibility: hidden; }
+#mini-ap { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: var(--space-xs); padding: var(--space-xs); border: 1px solid var(--color-warn); border-radius: var(--radius); background: var(--color-warn-soft); }
+#mini-ap .tag { display: flex; align-items: center; gap: var(--space-2xs); font-size: var(--text-sm); font-weight: 600; }
+#mini-ap .tag svg { width: 15px; height: 15px; }
+#mini-ap pre { flex: 1 1 auto; min-height: 0; margin: 0; overflow-y: auto; overflow-x: hidden; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-xs); line-height: 1.4; }
+#mini-ap .row { display: flex; gap: var(--space-xs); flex-wrap: wrap; }
+#mini-ap .row button { min-height: 30px; padding: 0 var(--space-sm); }
+#mini-row { display: flex; gap: var(--space-xs); margin-top: auto; }
+#mini-row button { flex: 1 1 0; min-height: 36px; padding: 0 var(--space-xs); }
+#mini-mic.on { background: var(--color-error); border-color: var(--color-error); }
+#mini-hold.on { background: var(--color-warn-soft); border-color: var(--color-warn); }

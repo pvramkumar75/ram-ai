@@ -267,6 +267,9 @@ def t_click(a: ClickArgs, ctx):
     if ex:
         raise PolicyError(f"Foreground window matches excluded app '{ex}'; refusing to click")
     X, Y = _abs(ctx, a.x, a.y, a.monitor)
+    dock = getattr(ctx.app, "dock", None)
+    if dock:
+        dock.clear_point(X, Y)   # RAM AI's small window must not catch a click meant for the app underneath
     pyautogui.moveTo(X, Y, duration=0.2)
     _stop_check(ctx)
     pyautogui.click(X, Y, clicks=2 if a.double else 1, button=a.button)

@@ -86,7 +86,7 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
                 "usage": app.deepseek.usage, "llm_provider": app.settings.get("llm_provider"),
                 "llm": {"provider": app.deepseek.provider(), "label": app.deepseek.label(), "model": app.deepseek.model()}, "outlook": {"account": app.outlook.account() if app.settings.get("ms_client_id") else None,
                                                          **app.outlook.login_state},
-                "vision_ready": app.vision.ready()[0], "screenshot_sharing": app.screenshot_sharing,
+                "vision_ready": app.vision.ready()[0], "screenshot_sharing": app.screenshot_sharing, "dock": app.dock.status(),
                 "tools": app.registry.names()}
 
     @api.post("/api/settings")
@@ -292,6 +292,20 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
     async def voice_hotkey(after: int = -1):
         """Waits (up to 25 s) for the hands-free shortcut, so the window reacts at once even in the background."""
         return await app.voice_key.wait(after)
+
+    @api.post("/api/view")
+    async def work_view(body: dict = Body(...)):
+        """The window while a task runs: {"view": "mini"|"full"} switches between the small window and the full one;
+        {"tall": true} makes the small window taller while an approval waits."""
+        d = app.dock
+        if "tall" in body:
+            await asyncio.to_thread(d.set_tall, bool(body["tall"]))
+        v = body.get("view")
+        if v == "full":
+            await asyncio.to_thread(d.expand)
+        elif v == "mini":
+            await asyncio.to_thread(d.shrink)
+        return d.status()
 
     @api.post("/api/stop")
     async def stop():

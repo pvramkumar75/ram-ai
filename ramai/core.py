@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "RAM AI"
-VERSION = "0.9.3"
+VERSION = "0.10.0"
 
 
 def data_dir() -> Path:
@@ -144,7 +144,9 @@ DEFAULTS: dict[str, Any] = {
     "auto_routine": True,        # read-only commands (date, programs, memory, file lists) and opening your documents run without asking
     "tool_routing": True,        # send the model only the tools a task needs (faster, cheaper); off = all tools every step
     "update_check": True,        # tell me when a newer RAM AI release exists
-    "dock_while_working": True,  # while a task runs: RAM AI on the right edge (on top), the apps it works in on the left
+    "dock_while_working": True,  # while a task runs, rearrange the RAM AI window (False = leave it alone)
+    "work_view": "mini",         # how: "mini" = a small window on top you can move (talk, approvals, stop); "side" = right edge panel
+    "mini_pos": [],              # where the small window was last left: [x, y] (screen pixels)
     "device_id": "",
     "setup_done": False,
     "deepseek_base_url": "https://api.deepseek.com",

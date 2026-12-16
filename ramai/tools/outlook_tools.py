@@ -97,12 +97,59 @@ def _recips(addrs):
 
 
 # ------------------------------------------------------------------ short names -> the right person
+async def address_book(ctx, q: str) -> list[dict] | None:
+    """Outlook's own address book search for a name (desktop Outlook only). None = could not search."""
+    if backend(ctx.app) != "com":
+        return None
+    from . import outlook_window as ow
+
+    try:
+        return await asyncio.to_thread(ow.address_book_search, q, 10)
+    except Exception:
+        return None
+
+
+async def resolve_from_book(ctx, q: str, book: list[dict]) -> tuple[str | None, str]:
+    """Pick one person from Outlook's address book matches. One match: that person. Several: the best name match,
+    and among equally good ones the person you exchange most mail with (checked in your mail only then)."""
+    from ..people import TIE, explain, match, rank
+
+    ppl = ctx.app.people
+    cands = []
+    for i, b in enumerate(book):
+        ppl.note(b["name"], b["email"], source="outlook address book")
+        s, why = match(q, b["name"], b["email"])
+        cands.append({**b, "key": b["email"].lower(), "score": round(max(s, 0.8), 2), "order": i, "interactions": 0,
+                      "why": (why or "matched") + ", Outlook address book"})
+    label = lambda c: f"{c['name']} <{c['email']}>" + (f", {c['title']}" if c.get("title") else "")
+    if len(cands) == 1:
+        c = cands[0]
+        ctx.scratch.setdefault("people_map", {})[q] = c["key"]
+        return c["email"], f"'{q}' -> {label(c)} (the only match in the Outlook address book)"
+    top = max(c["score"] for c in cands)
+    tied = [c for c in cands if c["score"] >= top - TIE]
+    counts = {}
+    if len(tied) > 1:
+        try:
+            counts = await asyncio.to_thread(oc.interaction_counts, tied)
+        except Exception:
+            counts = {}
+    ranked = rank(cands, counts)
+    ctx.scratch.setdefault("people_map", {})[q] = ranked[0]["key"]
+    return ranked[0]["email"], explain(q, ranked, label)
+
+
 async def resolve_one(ctx, q: str) -> tuple[str | None, str]:
-    """'KVR', 'Suresh', 'Srini' -> one email address. Ties are broken by how much you mail each person."""
+    """'KVR', 'Suresh', 'Srini' -> one email address. Order: a short form you confirmed before; Outlook's own address
+    book; only then what RAM AI saw in your mail. Ties are broken by how much you mail each person."""
     from ..people import TIE, explain, rank
 
     ppl = ctx.app.people
     cands = ppl.candidates(q, "mail")
+    if not (cands and cands[0]["score"] > 1.0):          # not a short form you already used for someone
+        book = await address_book(ctx, q)
+        if book:
+            return await resolve_from_book(ctx, q, book)
     if backend(ctx.app) == "com" and not (cands and cands[0]["score"] >= 1.0):
         try:
             for f in await asyncio.to_thread(oc.find_people, q, 8):
@@ -166,6 +213,12 @@ def _learn_from_messages(ctx, msgs) -> None:
 
 # ------------------------------------------------------------------ tools
 async def t_find_person(a: FindPersonArgs, ctx):
+    book = await address_book(ctx, a.name)
+    if book:                                             # Outlook's address book first: names and addresses as Outlook has them
+        email, note = await resolve_from_book(ctx, a.name, book)
+        return {"candidates": [{**b, "source": "address book"} for b in book[:a.limit]], "picked": email, "why": note,
+                "next": "Use the picked address (send_email does this automatically for names and short forms). "
+                        "The approval card shows who was picked, so the user can correct it."}
     if backend(ctx.app) == "com":
         res = await asyncio.to_thread(oc.find_people, a.name, a.limit)
     else:
@@ -494,7 +547,7 @@ def register(reg: Registry) -> None:
     reg.register(Tool("send_email", "FASTEST way to email (also called mail) in ONE call: recipients may be NAMES or SHORT FORMS (KVR, Suresh, Srini) - each is resolved to the right person (if several match equally, the one you mail most) and shown on the approval card. Creates the draft, gets approval, sends. Use reply_to_message_id to reply.", SendEmailArgs, t_quick_send, R.HIGH, 150, preview=quick_send_preview, reversible=False))
     reg.register(Tool("outlook_list_messages", "List mail by DATE (complete and current, no keywords needed): e.g. since='today'. Use for 'mails received today/yesterday/this week', unread mail, all mail from a sender, or mail addressed TO the user / to someone (addressed=, recipient=: filtered inside Outlook, so only matching mails need reading).", ListArgs, t_list, R.READ, 120, untrusted=True))
     reg.register(Tool("outlook_read_many", "Read up to 25 emails in ONE call (sender, To, Cc, cleaned body). Use after outlook_list_messages/outlook_search.", ReadManyArgs, t_read_many, R.READ, 240, untrusted=True))
-    reg.register(Tool("outlook_find_person", "Find people by NAME or SHORT FORM (initials like KVR, first name, nickname) in contacts, recent mail and directory. Returns the picked person (best match; if tied, the one you mail most) and the alternatives.", FindPersonArgs, t_find_person, R.READ, 40, untrusted=True))
+    reg.register(Tool("outlook_find_person", "Find people by NAME or SHORT FORM (initials like KVR, first name, nickname): Outlook's own address book first, then contacts and recent mail. Returns the picked person (best match; if tied, the one you mail most) and the alternatives.", FindPersonArgs, t_find_person, R.READ, 40, untrusted=True))
     reg.register(Tool("outlook_search", "Search the mailbox. Every word must match subject/sender (or body). Works by person NAME too.", SearchArgs, t_search, R.READ, 60, untrusted=True))
     reg.register(Tool("outlook_read", "Read an email (body as text) and list its attachments.", ReadArgs, t_read, R.READ, 60, untrusted=True))
     reg.register(Tool("outlook_download_attachment", "Download an attachment into a write-enabled authorised folder (never overwrites).", DownloadArgs, t_download, R.LOW, 90, check=_check_dest))
