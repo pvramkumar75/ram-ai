@@ -96,6 +96,18 @@ def same_name(a: str, b: str) -> bool:
     return bool(x) and (x == y or difflib.SequenceMatcher(None, x, y).ratio() >= 0.85)
 
 
+def chat_key(s: str) -> str:
+    """A chat name for exact comparison: '@me (You)' == '@me' == 'me'; case and spacing ignored."""
+    return _norm(re.sub(r"\s*\(you\)\s*$", "", (s or "").strip(), flags=re.I)).replace(" ", "")
+
+
+def row_title(row_name: str) -> str:
+    """An accessible chat-list row is named '[3 unread messages ]<title> <time> <preview>' -> '<title>'."""
+    s = re.sub(r"^\d+\s+unread\s+messages?\s+", "", (row_name or "").strip(), flags=re.I)
+    m = TIME_TOKEN.search(" " + s)
+    return (s[: m.start() - 1] if m else s).strip()
+
+
 def match_rows(query: str, rows: list[dict]) -> list[dict]:
     toks = _norm(query).split()
     return [r for r in rows if r.get("title") and all(t in _norm(r["title"]) for t in toks)]
@@ -437,6 +449,7 @@ class Desktop:
     def __init__(self, app):
         self.app = app
         self.h = None
+        self.typed = ""   # the last text RAM AI put in a message box: only that may be cleared without asking
 
     # ---------------- window
     def full_view(self):
@@ -477,15 +490,28 @@ class Desktop:
 
         view.unpark_mouse()
         if uia.user32.GetForegroundWindow() != self.h:
+            dock = getattr(self.app, "dock", None)
             uia.focus_window(self.h)
             if not uia.wait_for(lambda: uia.user32.GetForegroundWindow() == self.h, 1.5, 0.05):
                 moved = view.free_foreground(self.h)
-                dock = getattr(self.app, "dock", None)
                 if moved and dock and moved not in dock.minimized:
                     dock.minimized.append(moved)
                 if moved:
                     uia.focus_window(self.h)
-            if not uia.wait_for(lambda: uia.user32.GetForegroundWindow() == self.h, 1.5, 0.05):
+            # The user is busy in another window: wait (up to a minute) for a pause, then try again - instead of failing
+            # the whole task because someone was typing at that moment.
+            end = time.time() + 60
+            while uia.user32.GetForegroundWindow() != self.h and time.time() < end:
+                time.sleep(1.0)
+                if not uia.user32.IsWindow(self.h):
+                    raise PolicyError("WhatsApp window not found")
+                if view.idle_seconds() >= 3:
+                    moved = view.free_foreground(self.h)
+                    if moved and dock and moved not in dock.minimized:
+                        dock.minimized.append(moved)
+                    uia.focus_window(self.h)
+                    uia.wait_for(lambda: uia.user32.GetForegroundWindow() == self.h, 1.5, 0.05)
+            if uia.user32.GetForegroundWindow() != self.h:
                 raise PolicyError("WhatsApp could not be brought to the front (another window has focus). Nothing typed. "
                                   "Please don't use the keyboard/mouse while RAM AI works in WhatsApp, then retry.")
 
@@ -814,6 +840,55 @@ class Desktop:
                 row["title"] = text
         return rows
 
+    def list_rows(self) -> list[dict]:
+        """The chats WhatsApp has loaded in its chat list, read from Windows' accessibility tree (exact names, no OCR,
+        ~10 ms): [{'title', 'cx', 'cy', 'visible'}], top to bottom; 'visible' = fully inside the list on screen, so it can
+        be clicked. [] if the list cannot be read."""
+        try:
+            u, U = uia.uia(), uia.U
+            grid = uia.root(self.h).FindFirst(U.TreeScope_Descendants, u.CreateAndCondition(
+                u.CreatePropertyCondition(U.UIA_ControlTypePropertyId, U.UIA_DataGridControlTypeId),
+                u.CreatePropertyCondition(U.UIA_NamePropertyId, "Chat list")))
+            if not grid:
+                return []
+            kids = grid.FindAll(U.TreeScope_Children, u.CreateTrueCondition())
+            gl, gt, gr, gb = uia.rect(grid)
+            out = []
+            for i in range(kids.Length):
+                el = kids.GetElement(i)
+                title = row_title(uia.name_of(el))
+                l, t, r, b = uia.rect(el)
+                if title and r - l > 50:
+                    out.append({"title": title, "cx": (l + r) // 2, "cy": (t + b) // 2,
+                                "visible": t >= gt - 2 and b <= gb + 2 and b - t > 10})
+            return sorted(out, key=lambda x: x["cy"])
+        except Exception:
+            return []
+
+    def exact_row(self, query: str) -> dict | None:
+        """A visible chat whose name is exactly `query` ('@me (You)', '@me' and 'me' are the same) - only when it is the
+        only one, so nothing is guessed."""
+        import pyautogui
+
+        k = chat_key(query)
+        if not k:
+            return None
+        for _ in range(8):
+            rows = self.list_rows()
+            hits = [r for r in rows if chat_key(r["title"]) == k]
+            if len(hits) != 1:
+                return None
+            row = hits[0]
+            if row["visible"]:
+                return row
+            # loaded but scrolled out of view: scroll the chat list towards it
+            L, T, r, b, split = self.geom()
+            self.fg_guard()
+            pyautogui.moveTo((L + split) // 2, (T + b) // 2)
+            pyautogui.scroll(360 if row["cy"] < (T + b) // 2 else -360)
+            time.sleep(0.35)
+        return None
+
     def clear_search(self):
         import pyautogui
 
@@ -832,6 +907,11 @@ class Desktop:
         from ..people import clean_query, match as pmatch, norm as pnorm, rank
 
         ppl = self.app.people
+        self.ensure()
+        hit = self.exact_row(query)
+        if hit:   # the chat is on screen under exactly this name: no search, no OCR
+            return [{**hit, "section": "chats", "key": "wa:" + pnorm(hit["title"]), "score": 1.0, "why": "exact name",
+                     "interactions": 8, "order": 0}], [query]
         q = clean_query(query)
         al = ppl.db.one("SELECT a.key, p.wa_title FROM aliases a JOIN people p ON p.key=a.key WHERE a.alias=? AND a.channel='whatsapp'", (q,))
         tries = ([al["wa_title"]] if al and al["wa_title"] and not truncated(al["wa_title"]) else []) + [query]
@@ -839,6 +919,15 @@ class Desktop:
             nm = c.get("wa_title") or c.get("name")
             if nm and not truncated(nm) and c["score"] >= 0.8 and pnorm(nm) not in [pnorm(t) for t in tries]:
                 tries.append(nm)
+        for i, t in enumerate(tries[:4]):   # a name you used before, or one known for these words: on screen in the chat list?
+            if t == query:
+                continue                     # already checked above
+            hit = self.exact_row(t)
+            if hit:
+                mine = bool(al) and i == 0
+                why = f"you used '{q}' for this chat before" if mine else f"found as '{t}' (people you know)"
+                return [{**hit, "section": "chats", "key": "wa:" + pnorm(hit["title"]), "score": 1.01 if mine else 0.8,
+                         "why": why, "interactions": 8, "order": 0}], [query, t]
         rows, used = [], []
         for t in tries[:4]:
             used.append(t)
@@ -908,15 +997,62 @@ class Desktop:
         self.reset_search()
         return row["title"]
 
+    def composer(self):
+        """The open chat's message box from Windows' accessibility tree: (element, text in it), or None if not there
+        (yet). The text is None when it cannot be read."""
+        try:
+            u, U = uia.uia(), uia.U
+            el = uia.root(self.h).FindFirst(U.TreeScope_Descendants, u.CreateAndCondition(
+                u.CreatePropertyCondition(U.UIA_ControlTypePropertyId, U.UIA_EditControlTypeId),
+                u.CreateNotCondition(u.CreatePropertyCondition(U.UIA_NamePropertyId, "Search or start a new chat"))))
+            if not el or not re.match(r"^type a message", uia.name_of(el).strip(), re.I):
+                return None
+            l, t, r, b = uia.rect(el)
+            if r - l < 20 or b - t < 10:
+                return None
+            try:
+                val = el.GetCurrentPattern(U.UIA_ValuePatternId).QueryInterface(U.IUIAutomationValuePattern).CurrentValue
+            except Exception:
+                val = None
+            return el, (None if val is None else str(val))
+        except Exception:
+            return None
+
     def focus_composer(self):
+        """Click into the message box of the open chat. WhatsApp may still be drawing the chat right after it was opened,
+        so this waits a few seconds for the box. A draft that RAM AI itself left there is cleared; anyone else's is not."""
         import pyautogui
 
         self.fg_guard()
-        ph = [x for x in self.ocr_bottom() if "type a message" in _norm(x.text)]
-        if not ph:
-            raise PolicyError("The message box is not empty or not visible ('Type a message' not shown). Nothing typed; "
-                              "ask the user to clear any draft in that chat.")
-        pyautogui.click(ph[0].cx, ph[0].cy)
+        end = time.time() + 5
+        while True:
+            got = self.composer()
+            if got:
+                el, val = got
+                if val and val.strip():
+                    if not (self.typed and _clean(val) == _clean(self.typed)):
+                        raise PolicyError("The message box in this chat already holds a draft that RAM AI did not type. "
+                                          "Nothing typed; ask the user to send or clear that draft.")
+                    l, t, r, b = uia.rect(el)
+                    self.fg_guard()
+                    pyautogui.click((l + r) // 2, (t + b) // 2)
+                    pyautogui.hotkey("ctrl", "a")
+                    pyautogui.press("delete")
+                    time.sleep(0.2)
+                    continue   # read it again: it must be empty now
+                l, t, r, b = uia.rect(el)
+                self.fg_guard()
+                pyautogui.click((l + r) // 2, (t + b) // 2)
+                break
+            ph = [x for x in self.ocr_bottom() if "type a message" in _norm(x.text)]
+            if ph:
+                self.fg_guard()
+                pyautogui.click(ph[0].cx, ph[0].cy)
+                break
+            if time.time() > end:
+                raise PolicyError("The message box is not empty or not visible ('Type a message' not shown). Nothing typed; "
+                                  "ask the user to clear any draft in that chat.")
+            time.sleep(0.3)
         time.sleep(0.15)
         self.fg_guard()
 
@@ -925,6 +1061,7 @@ class Desktop:
 
         self.focus_composer()
         self.fg_guard()
+        self.typed = text
         paste_text(text)
         self.fg_guard()
         got = read_box()
