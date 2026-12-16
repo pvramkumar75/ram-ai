@@ -766,7 +766,25 @@ async function hfHeard(said) {
     hfSay({ new: "On it.", queued: "Okay, changing that.", changed: "Okay, I'll change it and show you again.", answered: "Thanks.", waiting: "Noted. First, please press a button on the card." }[how]);
   } catch (e) { hfSay(e.message); toast(e.message, 5000); } finally { hfUI(); }
 }
-function hfSay(t) { if (!hf.on || !t) return; if (S?.settings?.voice_replies === false) { hf.note = t; hfUI(); return; } hf.queue.push(t); }
+// Spoken text: paths and links are read by name only ("C:\...\Nature_Lake_Bondhus_Norway.jpg" -> "Nature Lake Bondhus Norway",
+// "https://commons.wikimedia.org/..." -> "a wikimedia link"). The screen keeps the full text.
+const SAY_EXT = "jpe?g|png|gif|bmp|webp|svg|ico|xlsx|xlsm|xls|csv|docx?|pdf|pptx?|txt|md|json|xml|zip|rar|7z|mp3|mp4|wav|m4a|mov|avi|py|ps1|bat|cmd|exe|msi|html?|lnk|log|db|ini|cfg|yaml|yml";
+function sayName(n) { return n.replace(new RegExp(`\\.(${SAY_EXT})$`, "i"), "").replace(/[_.]+/g, " ").replace(/\s*-\s*/g, " ").replace(/\s+/g, " ").trim(); }
+function sayable(t) {
+  return String(t || "")
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|www\.)[^)]+\)/g, "$1")
+    .replace(/\b(?:https?:\/\/|www\.)([^\s/?#)]+)(?:[^\s)]*[^\s).,;:!?'"])?/gi, (_, host) => {
+      const parts = host.replace(/^www\./i, "").split(".").filter(Boolean);
+      let name = parts.length > 2 && /^(co|com|org|net|gov|ac|edu)$/i.test(parts[parts.length - 2]) ? parts[parts.length - 3] : parts[parts.length - 2] || parts[0];
+      name = name || "web";
+      return `${/^[aeiou]/i.test(name) ? "an" : "a"} ${name} link`;
+    })
+    .replace(new RegExp(`(?:[A-Za-z]:|\\\\\\\\[^\\\\\\s]+|%\\w+%|~)?(?:\\\\[^\\\\\\n:*?"<>|]+)+\\.(?:${SAY_EXT})\\b`, "gi"), p => sayName(p.split("\\").pop()))
+    .replace(/(?:[A-Za-z]:|%\w+%)\\(?:[^\\\n:*?"<>|]+\\)+(?=\s|$|[.,;)])|(?:[A-Za-z]:|%\w+%)\\(?:[^\\\s,;:()"']+\\?)*/g, p => { const n = p.replace(/\\+$/, "").split("\\").pop(); return /^([A-Za-z]:|%\w+%)$/.test(n) ? `the ${n.replace(/[:%]/g, "")} drive` : `${sayName(n)} folder`; })
+    .replace(new RegExp(`\\b[\\w-]+(?:[._ -][\\w-]+)*\\.(?:${SAY_EXT})\\b`, "gi"), sayName)
+    .replace(/_/g, " ").replace(/[ \t]{2,}/g, " ");
+}
+function hfSay(t) { t = sayable(t); if (!hf.on || !t) return; if (S?.settings?.voice_replies === false) { hf.note = t; hfUI(); return; } hf.queue.push(t); }
 function hfVoice(lang) {     // a voice installed on this PC first: online voices would send the reply to Microsoft
   const vs = speechSynthesis.getVoices(), base = lang.slice(0, 2), fit = vs.filter(v => v.lang.replace("_", "-").slice(0, 2) === base);
   const rank = v => (v.localService ? 4 : 0) + (v.lang.replace("_", "-") === lang ? 2 : 0);
@@ -785,7 +803,7 @@ function hfSpoken() { hf.utter = null; hf.speaking = false; hf.startAt = Date.no
 function hfHush() { hf.queue = []; const was = hf.speaking; try { speechSynthesis.cancel(); } catch { } if (was) hfSpoken(); }
 function hfBrief(res) {      // the outcome in a sentence or two; details stay on the screen
   const lines = String(res || "").split("\n").map(l => l.trim()).filter(l => l && !/^(\||```|[-*_]{3,}$)/.test(l) && !CHECK_RE.test(l));
-  let s = (lines[0] || "").replace(/^#+\s*|^[-*•]\s+/, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/https?:\/\/\S+/g, "a link").replace(/[*_`]/g, "");
+  let s = sayable((lines[0] || "").replace(/^#+\s*|^[-*•]\s+/, "")).replace(/[*_`]/g, "");
   if (s.length > 240) s = s.slice(0, 240).replace(/\s\S*$/, "") + "…";
   const c = checks(res);
   return s + (c ? ` ${c} thing${c === 1 ? " needs" : "s need"} your check on the screen.` : lines.length > 1 ? " The rest is on the screen." : "");
@@ -797,7 +815,7 @@ function hfTaskDone(t) {
 function hfApprovals(list) {
   if (!hf.on) return;
   for (const a of list) { if (hf.told.has(a.id)) continue; hf.told.add(a.id);
-    hfSay(a.kind === "question" ? "I have a question. " + short(a.summary, 260) : askFor(a.tool)[0] + " Please check the card and press the button, or tell me what to change."); }
+    hfSay(a.kind === "question" ? "I have a question. " + short(sayable(a.summary), 260) : askFor(a.tool)[0] + " Please check the card and press the button, or tell me what to change."); }
 }
 $("#hf").onclick = () => hf.on ? hfStop() : hfStart();
 $("#hfhush").onclick = hfHush;
