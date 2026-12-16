@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from . import routing, view
+from . import routine, routing, view
 from .takeover import INPUT_TOOLS as TAKEOVER_TOOLS, RECHECK as TAKEOVER_RECHECK
 from .core import redact
 import re
@@ -393,6 +393,9 @@ class Executor:
                     res = {"status": "approved", "hash": ah}
                 elif ctx.approve_all and name not in NEVER_AUTO and not repeat:
                     db.audit(ctx.task_id, ctx.device, "auto_approved", name, {"by": "task approval", "details": text[:1500]})
+                    res = {"status": "approved", "hash": ah}
+                elif (why := routine.why(app, name, args)) and not repeat:     # only looks, or opens your own document
+                    db.audit(ctx.task_id, ctx.device, "auto_approved", name, {"by": why, "details": text[:1500]})
                     res = {"status": "approved", "hash": ah}
                 else:
                     self._set_state(ctx, "Awaiting approval")

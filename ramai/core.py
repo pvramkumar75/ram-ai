@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "RAM AI"
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 
 
 def data_dir() -> Path:
@@ -141,6 +141,7 @@ DEFAULTS: dict[str, Any] = {
     "voice_lang": "en-IN",       # speech language for the 🎤 button (en-IN, en-US, hi-IN, te-IN, ta-IN, ...)
     "voice_autosend": False,     # send the task as soon as you stop speaking
     "voice_replies": True,       # hands-free voice: say a short reply aloud
+    "auto_routine": True,        # read-only commands (date, programs, memory, file lists) and opening your documents run without asking
     "tool_routing": True,        # send the model only the tools a task needs (faster, cheaper); off = all tools every step
     "update_check": True,        # tell me when a newer RAM AI release exists
     "dock_while_working": True,  # while a task runs: RAM AI on the right edge (on top), the apps it works in on the left

@@ -335,7 +335,8 @@ function buildItems(t) {
       }
       case "tool_invalid_args": items.push({ k: "note", cls: "bad", text: `Retried a malformed ${e.tool} call` }); break;
       case "tool_not_approved": items.push({ k: "note", cls: "bad", text: `Not approved: ${stepLabel(e.tool, {})}` }); break;
-      case "auto_approved": items.push({ k: "note", cls: "good", text: `✓ Auto-approved ${e.tool === "control_session" ? "mouse & keyboard control" : e.tool.replace(/_/g, " ")}` }); break;
+      case "auto_approved": items.push({ k: "note", cls: "good", text: String(d.by || "").startsWith("routine") ? `✓ Routine step, ran without asking (${d.by.replace(/^routine: /, "")})`
+        : `✓ Auto-approved ${e.tool === "control_session" ? "mouse & keyboard control" : e.tool.replace(/_/g, " ")}` }); break;
       case "approval_approved": items.push({ k: "note", cls: "good", text: "✓ You approved" }); break;
       case "approval_rejected": items.push(d.answer && d.answer !== "cancelled" ? { k: "note", text: "Held back: you asked for a change first" } : { k: "note", cls: "bad", text: "✗ You rejected" }); break;
       case "user_steer": items.push({ k: "you", text: d.text, spoken: d.spoken }); break;
@@ -1012,6 +1013,7 @@ async function renderSettings() {
     <p class="muted small">Hands-free: press Hands-free under the task box, or Ctrl+Alt+H in any app, and just talk. Say “stop” to stop the task and “stop listening” to turn it off. A spoken yes never sends or deletes anything: you press the button. Edge turns your speech into text online. Replies use a voice on this PC when there is one for the language, otherwise Edge's online voice.</p>
     <div class="row"><label class="tog"><input type="checkbox" id="g-dock" ${s.dock_while_working !== false ? "checked" : ""}> While a task runs, keep RAM AI on the right edge of the screen and the apps it works in on the left, so the work never hides this page</label></div>
     <div class="row"><label class="tog"><input type="checkbox" id="g-route" ${s.tool_routing !== false ? "checked" : ""}> Send the AI only the tools each task needs (faster and cheaper). Turn off to send all tools every time</label></div>
+    <div class="row"><label class="tog"><input type="checkbox" id="g-routine" ${s.auto_routine !== false ? "checked" : ""}> Don't ask for routine steps: commands that only look (date, running programs, memory, which files exist) and opening a document from your folders. Changing, deleting, sending and reading inside files still ask</label></div>
     <div class="row"><label class="tog"><input type="checkbox" id="g-upd" ${s.update_check !== false ? "checked" : ""}> Tell me when a new version of RAM AI is available</label><button class="ghost" id="g-updnow">Check now</button></div>
     <div class="row" id="g-rb"></div>
     <p class="muted">Version ${esc(S.version)} · Emergency stop: Ctrl+Alt+Q · Take control: Ctrl+Alt+P · Voice: hold Ctrl+M · Retention: ${esc(s.retention_days)} days</p></section>`;
@@ -1081,6 +1083,7 @@ async function renderSettings() {
   $("#g-dock").onchange = guard(async () => { await api("/settings", "POST", { dock_while_working: $("#g-dock").checked }); toast("Saved"); });
   $("#g-vlang").onchange = guard(async () => { await api("/settings", "POST", { voice_lang: $("#g-vlang").value }); S.settings.voice_lang = $("#g-vlang").value; toast("Voice language saved"); });
   $("#g-route").onchange = guard(async () => { await api("/settings", "POST", { tool_routing: $("#g-route").checked }); toast("Saved"); });
+  $("#g-routine").onchange = guard(async () => { await api("/settings", "POST", { auto_routine: $("#g-routine").checked }); toast("Saved"); });
   $("#g-upd").onchange = guard(async () => { await api("/settings", "POST", { update_check: $("#g-upd").checked }); toast("Saved"); });
   $("#g-updnow").onclick = guard(async () => { const r = await api("/update/check", "POST"); toast(r.available ? `Version ${r.available.version} is available` : `You have the latest version (${r.current})`, 5000); loadStatus(); });
   api("/update/backups").then(r => {

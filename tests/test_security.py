@@ -598,9 +598,10 @@ async def test_run_command_needs_approval_and_floor_survives_grant(app):
 
     app.loop = asyncio.get_running_loop()
     ctx = ToolContext(app, "t", "d")
-    t = asyncio.create_task(app.executor.execute(ctx, "run_command", json.dumps({"command": "Write-Output hello"})))
+    cmd = "Set-Content -Path t.txt -Value hello; Get-Content t.txt"        # writes a file: never a routine step
+    t = asyncio.create_task(app.executor.execute(ctx, "run_command", json.dumps({"command": cmd})))
     ap = await wait_for(lambda: app.approvals.pending())
-    assert ap[0]["tool"] == "run_command" and "Write-Output hello" in ap[0]["summary"]
+    assert ap[0]["tool"] == "run_command" and "Set-Content" in ap[0]["summary"]
     app.approvals.decide(ap[0]["id"], "approve")
     out, ok = await t
     assert ok and "hello" in out

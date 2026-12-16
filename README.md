@@ -1,6 +1,6 @@
 # RAM AI — a desktop agent for Windows 11
 
-RAM AI runs on your own PC. You tell it what you need in plain words, an AI model plans the steps, and typed tools carry them out: Outlook, WhatsApp, files, Excel/Word/PowerPoint, the web, PowerShell and Python, and mouse/keyboard control of any app. **Anything outward-facing or destructive (sending, deleting, running commands) waits for your approval**, and every action is written to an audit log.
+RAM AI runs on your own PC. You tell it what you need in plain words, an AI model plans the steps, and typed tools carry them out: Outlook, WhatsApp, files, Excel/Word/PowerPoint, the web, PowerShell and Python, and mouse/keyboard control of any app. **Anything outward-facing or destructive (sending, deleting, changing things) waits for your approval**, and every action is written to an audit log. Routine steps that only look (the date, running programs, memory, which files exist) or open your own document run without asking; Settings can switch that off.
 
 ## Install (one line)
 
