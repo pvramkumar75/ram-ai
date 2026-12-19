@@ -90,10 +90,16 @@ class VoiceKey:
         self.n, self.at, self.ok = 0, 0.0, False      # ok: Windows gave us the shortcut (another program may own it)
         self.waiting, self.seen = 0, 0.0              # windows listening right now / when one last was
         self.open_window = None                       # set at start-up
+        self.kind = "key"                             # what the last signal was: "key" (Ctrl+Alt+H, on/off) or "wake" (on only)
 
-    def press(self) -> None:
-        """Called on the hotkey thread."""
+    def wake(self) -> None:
+        """The wake phrase was heard: switch hands-free ON (never off), showing the window."""
+        self.press("wake")
+
+    def press(self, kind: str = "key") -> None:
+        """Called on the hotkey thread (or the wake-word thread)."""
         here = self.waiting > 0 or time.monotonic() - self.seen < 3
+        self.kind = kind
         self.n, self.at = self.n + 1, time.monotonic()
         try:
             if here:
@@ -118,7 +124,7 @@ class VoiceKey:
     async def wait(self, after: int, seconds: float = 25.0) -> dict:
         if after < 0:       # a window that has just opened
             self.seen = time.monotonic()
-            return {"n": self.n, "ok": self.ok, "pressed": bool(self.n) and time.monotonic() - self.at < self.FRESH}
+            return {"n": self.n, "ok": self.ok, "pressed": bool(self.n) and time.monotonic() - self.at < self.FRESH, "wake": self.kind == "wake"}
         self.waiting += 1
         try:
             end = time.monotonic() + seconds
@@ -127,7 +133,7 @@ class VoiceKey:
         finally:
             self.waiting -= 1
             self.seen = time.monotonic()
-        return {"n": self.n, "ok": self.ok, "pressed": self.n != after}
+        return {"n": self.n, "ok": self.ok, "pressed": self.n != after, "wake": self.kind == "wake"}
 
 
 def start_hotkey(callback, takeover=None, voice_key=None) -> threading.Thread | None:
@@ -171,6 +177,9 @@ class App:
 
         self.takeover = Takeover(self)
         self.voice_key = VoiceKey(self)
+        from .wake import WakeWord
+
+        self.wake = WakeWord(self.settings, self.voice_key.wake)   # the phrase is English, so it listens in English (en-IN)
         from .dock import Dock
 
         self.dock = Dock(self)

@@ -293,6 +293,16 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
         """Waits (up to 25 s) for the hands-free shortcut, so the window reacts at once even in the background."""
         return await app.voice_key.wait(after)
 
+    @api.post("/api/voice/handsfree")
+    async def voice_handsfree(body: dict = Body(...)):
+        """The window tells us when hands-free voice is on, so the wake-word listener leaves the microphone to it."""
+        app.wake.set_hands_free(bool(body.get("on")))
+        return app.wake.status()
+
+    @api.get("/api/voice/wake")
+    async def voice_wake():
+        return app.wake.status()
+
     @api.post("/api/view")
     async def work_view(body: dict = Body(...)):
         """The window while a task runs: {"view": "mini"|"full"} switches between the small window and the full one;

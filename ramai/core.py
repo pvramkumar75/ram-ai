@@ -141,6 +141,10 @@ DEFAULTS: dict[str, Any] = {
     "voice_lang": "en-IN",       # speech language for the 🎤 button (en-IN, en-US, hi-IN, te-IN, ta-IN, ...)
     "voice_autosend": False,     # send the task as soon as you stop speaking
     "voice_replies": True,       # hands-free voice: say a short reply aloud
+    "voice_pause": 2.0,          # hands-free: seconds of silence before a sentence counts as finished (longer after "and", "um")
+    "voice_barge_in": True,      # hands-free: talking while RAM AI speaks cuts it off; talking during a task pauses it until you finish
+    "wake_word": False,          # listen for the wake phrase in the background and switch hands-free on when it is heard
+    "wake_phrase": "hey ram ai",
     "auto_routine": True,        # read-only commands (date, programs, memory, file lists) and opening your documents run without asking
     "tool_routing": True,        # send the model only the tools a task needs (faster, cheaper); off = all tools every step
     "update_check": True,        # tell me when a newer RAM AI release exists

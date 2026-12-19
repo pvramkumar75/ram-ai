@@ -92,6 +92,7 @@ def main() -> None:
 
     app.voice_key.open_window = lambda: open_ui(f"http://{HOST}:{PORT}/#token={token}")
     start_hotkey(app.orchestrator.emergency_stop, app.takeover, app.voice_key)
+    app.wake.start()    # idle until 'Listen for "Hey RAM AI"' is switched on in Settings
     if app.settings.get("remote", {}).get("enabled"):
         try:
             app.remote_server.start()

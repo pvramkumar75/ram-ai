@@ -34,6 +34,7 @@ Anything that sends, deletes, overwrites or runs code waits for your OK.
   It switches back after each task. Words typed or pasted in the task box no longer lift limits.
 - While a task runs, the task box changes THAT task ("only for November"). Press **New task instead** for something separate.
 - **Hands-free** (or **Ctrl+Alt+H** in any app): just talk, and it talks back. A spoken yes never sends or deletes; press the button.
+  Optional: Settings → General → **Listen for a wake phrase**, then say **"Hey RAM AI"** to start hands-free. Talk over it at any time to interrupt.
 - **Stop** button or **Ctrl+Alt+Q** stops everything immediately.
 - **Schedules** tab: "every weekday at 9:00 do X and email it to Y" — or just ask the agent to schedule it.
 
