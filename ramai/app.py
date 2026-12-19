@@ -197,6 +197,7 @@ class App:
         self.screen_state: dict | None = None
         self.last_screenshot: bytes | None = None
         self.screenshot_sharing = True
+        self.stale = ""          # set when newer program files are on disk but this copy was too busy to restart (why)
         self.pairing: dict | None = None
         self.thinking: dict[str, float] = {}  # task_id -> time the model started thinking
         self.loop: asyncio.AbstractEventLoop | None = None

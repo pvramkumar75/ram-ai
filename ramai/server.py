@@ -14,6 +14,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from . import handover
 from .app import App, start_hotkey
 from .core import VERSION, redact
 from .policy import PolicyError
@@ -81,13 +82,29 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
 
     @api.get("/api/status")
     async def status():
-        return {"version": VERSION, "update": app.updates.available, "configured": app.configured(), "device": app.device_name,
+        return {"version": VERSION, "code": handover.RUNNING, "stale": app.stale, "update": app.updates.available, "configured": app.configured(), "device": app.device_name,
                 "control_active": app.indicator.visible, "settings": public_settings(),
                 "usage": app.deepseek.usage, "llm_provider": app.settings.get("llm_provider"),
                 "llm": {"provider": app.deepseek.provider(), "label": app.deepseek.label(), "model": app.deepseek.model()}, "outlook": {"account": app.outlook.account() if app.settings.get("ms_client_id") else None,
                                                          **app.outlook.login_state},
                 "vision_ready": app.vision.ready()[0], "screenshot_sharing": app.screenshot_sharing, "dock": app.dock.status(),
                 "tools": app.registry.names()}
+
+    @api.post("/api/handover")
+    async def hand_over(body: dict = Body(...)):
+        """RAM AI was started again: if the files on disk are newer than this copy and it is idle, make way for it."""
+        r = handover.decide(app, str(body.get("package") or ""), str(body.get("code") or ""))
+        if r["close"]:
+            app.db.audit(None, app.device_name, "restart_for_new_code", None, {"from": VERSION})
+
+            def leave():             # after the answer has gone out; a task that started meanwhile keeps this copy open
+                if handover.busy(app):
+                    app.stale = handover.busy(app)
+                else:
+                    handover.exit_now()
+
+            asyncio.get_running_loop().call_later(0.3, leave)
+        return r
 
     @api.post("/api/settings")
     async def set_settings(body: dict = Body(...)):

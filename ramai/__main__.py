@@ -56,23 +56,32 @@ def _session_file():
 
 def _attach_to_running() -> bool:
     """If RAM AI already runs on this PC, open its window (token kept DPAPI-encrypted for this Windows user) instead of
-    starting a second copy that would fail to bind the port."""
+    starting a second copy that would fail to bind the port. If that copy was started from older program files and is
+    idle, it closes instead and this start takes its place (False: start normally)."""
     import json
     import socket
 
     from .core import dpapi_unprotect
 
-    s = socket.socket()
-    s.settimeout(0.5)
-    try:
-        if s.connect_ex((HOST, PORT)) != 0:
-            return False
-    finally:
-        s.close()
+    def port_open() -> bool:
+        s = socket.socket()
+        s.settimeout(0.5)
+        try:
+            return s.connect_ex((HOST, PORT)) == 0
+        finally:
+            s.close()
+
+    if not port_open():
+        return False
     f = _session_file()
     try:
         d = json.loads(dpapi_unprotect(f.read_bytes()).decode())
         if d.get("port") == PORT and d.get("token"):
+            from .handover import take_over
+
+            if take_over(f"http://{HOST}:{PORT}", d["token"], port_open):
+                print("The RAM AI that was running had older code and was idle - restarting it.")
+                return False
             if "--no-ui" not in sys.argv:
                 open_ui(f"http://{HOST}:{PORT}/#token={d['token']}")
             print("RAM AI is already running - opened its window.")

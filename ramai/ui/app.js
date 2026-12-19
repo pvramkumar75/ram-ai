@@ -209,7 +209,7 @@ async function trackTask(id) {
 setInterval(async () => { try { const all = await api("/tasks"); loadRecentList(all); for (const r of all.slice(0, 5)) if (!tasks.has(r.id) && !["Completed", "Failed", "Cancelled", "Incomplete"].includes(r.state)) trackTask(r.id); } catch { } }, 5000);
 
 // ---------------------------------------------------------------- status + setup wizard
-let updateDismissed = "";
+let updateDismissed = "", codeSeen = "", codeTold = "", staleTold = "";
 $("#update-later").onclick = () => { updateDismissed = S.update?.version || ""; $("#update-bar").classList.add("hidden"); };
 $("#update-now").onclick = async () => {
   if (!confirm("Update RAM AI now? A window opens, downloads the new version and restarts RAM AI. Finish running tasks first.")) return;
@@ -220,6 +220,12 @@ async function loadStatus() {
   catch (e) { if (!tokenBad) { tokenBad = true; showSystem("Cannot reach the agent (" + e.message + "). Close this window and re-open RAM AI from Start_RAM_AI.bat."); } return; }
   $("#hfsay").checked = S.settings?.voice_replies !== false;
   if (S.version) { $("#ver").textContent = "v" + S.version; }
+  if (S.code && codeSeen && S.code !== codeSeen) {   // RAM AI restarted on newer code: load the matching window, but never lose typed text
+    if (!$("#instr").value.trim() && !$("#view-main").classList.contains("hidden")) return location.reload();
+    if (codeTold !== S.code) { codeTold = S.code; toast("RAM AI was updated to v" + S.version + ". Press F5 when you have finished typing.", 8000); }
+  } else if (S.code) codeSeen = S.code;
+  if (S.stale && S.stale !== staleTold) toast(`A newer RAM AI is ready, but ${S.stale}. Open RAM AI again afterwards to load it.`, 10000);
+  staleTold = S.stale || "";
   const up = S.update && S.update.version !== updateDismissed ? S.update : null;
   $("#update-bar").classList.toggle("hidden", !up);
   if (up) $("#update-text").textContent = `RAM AI ${up.version} is available (you have ${S.version}).`;
