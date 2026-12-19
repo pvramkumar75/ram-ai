@@ -725,7 +725,7 @@ $("#stop").onclick = stopAll;
 // ---------------------------------------------------------------- hands-free voice: keeps listening, talks back, works from any app (Ctrl+Alt+H)
 // Words start and correct tasks. They never approve: sending, deleting and overwriting always need the button on the card.
 // You can talk over it: speech while it speaks cuts the reply off, and speech while a task runs pauses the task until you finish.
-const hf = { on: false, rec: null, text: "", interim: "", flushAt: 0, startAt: 0, idleAt: 0, speaking: false, speakEnd: 0, queue: [], told: new Set(), fails: 0, key: false, tick: null, unlock: null, held: false };
+const hf = { on: false, rec: null, text: "", interim: "", flushAt: 0, startAt: 0, idleAt: 0, speaking: false, speakEnd: 0, spokeAt: 0, over: "", heard: "", firstAt: 0, queue: [], told: new Set(), fails: 0, key: false, tick: null, unlock: null, held: false };
 const HF_IDLE = 180000;
 const hfPause = () => Math.round((Number(S?.settings?.voice_pause) || 2) * 1000);      // Settings > General: how long a pause ends a sentence
 const hfBarge = () => S?.settings?.voice_barge_in !== false;
@@ -792,14 +792,15 @@ function hfListen() {
     if (r._dead || !hf.on) return;
     if (hf.speaking && !r._barged) {          // heard while RAM AI talks: its own voice, or you cutting in?
       let heard = ""; for (let i = e.resultIndex; i < e.results.length; i++) heard += " " + e.results[i][0].transcript;
-      if (!hfIsCmd(hfNorm(heard)) && RamVoice.isEcho(heard, hf.saying)) return;
-      r._barged = true; hfHush();
+      if (!hfIsCmd(hfNorm(heard)) && RamVoice.isEcho(heard, hf.saying)) { hf.heard = heard.trim(); return; }
+      r._barged = true; hf.over = hf.saying; hfHush();
     }
+    if (!hf.text && !hf.interim) hf.firstAt = Date.now();
     let interim = "";
     for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) hf.text = (hf.text + " " + t).trim(); else interim += t; }
     hf.interim = interim; hf.note = ""; hf.fails = 0; hf.idleAt = Date.now() + HF_IDLE;
     const said = (hf.text + " " + interim).trim();
-    if (said) hfHold();
+    if (said && hfYours(said)) hfHold();
     hf.flushAt = Date.now() + Math.max(interim ? 2500 : 0, RamVoice.endWait(said, hfPause(), hfIsCmd(hfNorm(said)))); hfUI();
   };
   r.onerror = e => {
@@ -817,6 +818,14 @@ function hfListen() {
   };
   try { r.start(); } catch { hf.rec = null; hf.startAt = Date.now() + 1000; }
 }
+// Your words, without any of its own reply that the microphone picked up.
+function hfYours(said) {
+  if (hf.over) {
+    const own = new Set(RamVoice.words(hf.over)), rest = RamVoice.words(said).filter(w => !own.has(w)).join(" ");
+    return RamVoice.isCall(rest, S?.settings?.wake_phrase) ? rest : RamVoice.yours(said, hf.over);     // its name, said across the reply
+  }
+  return hf.firstAt - hf.spokeAt < 1200 && RamVoice.isTail(said, hf.saying) ? "" : said;
+}
 let hfPolling = false;
 function hfTick() {
   if (!hf.on) return;
@@ -831,8 +840,8 @@ function hfTick() {
   if (document.hidden && !hfPolling) { hfPolling = true; Promise.all([pollTasks(), pollApprovals()]).finally(() => setTimeout(() => hfPolling = false, 0)); }
 }
 function hfFlush() {
-  const said = (hf.text + " " + hf.interim).replace(/\s+/g, " ").trim(), cut = !!hf.interim;
-  hf.text = hf.interim = ""; hf.flushAt = 0;
+  const said = hfYours((hf.text + " " + hf.interim).replace(/\s+/g, " ").trim()), cut = !!hf.interim;
+  hf.text = hf.interim = hf.over = ""; hf.flushAt = 0;
   if (cut) hfDrop();      // its final version would repeat these words
   if (said) hfHeard(said); else hfRelease(); hfUI();
 }
@@ -842,6 +851,7 @@ async function hfHeard(said) {
   hf.note = "Heard: “" + short(said, 90) + "”";
   try {
     if (HF_OFF.has(n)) return hfStop();
+    if (RamVoice.isCall(said, S?.settings?.wake_phrase)) return hfSay("Yes, I am listening. What would you like me to do?");     // its name alone is not a task
     if (HF_STOP.has(n)) { await hfRelease(); if (!activeTasks().length) return hfSay("There is no task running at the moment."); await stopAll(); return hfSay("The task has been stopped."); }
     if (activeTasks().length && HF_PAUSE_W.has(n)) { hf.held = false; await setTakeover(true); return hfSay("The task is paused. Say resume when you are ready to continue."); }
     if ($("#takectl").classList.contains("on") && HF_RESUME.has(n)) { hf.held = false; await setTakeover(false); return hfSay("Resuming the task."); }
@@ -882,7 +892,8 @@ function hfVoice(lang) {     // a voice installed on this PC first: online voice
 }
 function hfSpeak() {
   const t = hf.queue.shift(); if (!("speechSynthesis" in window)) return;
-  hf.speaking = true; hf.saying = t; hf.speakEnd = Date.now() + 4000 + t.length * 110; if (!hfBarge()) hfDrop(); hfUI();    // barge-in off: never listen to its own voice
+  hf.speaking = true; hf.saying = t; hf.speakEnd = Date.now() + 4000 + t.length * 110; hf.over = hf.heard = "";
+  hfDrop(); hf.rec = null; hf.startAt = 0; hfUI();    // a fresh ear for every reply: one you already talked over no longer tells its voice from yours
   const u = new SpeechSynthesisUtterance(t), pref = S?.settings?.voice_lang || "en-IN";
   u.lang = /[^\u0000-ɏ -⯿]/.test(t) ? pref : pref.startsWith("en") ? pref : "en-IN";
   const v = hfVoice(u.lang); if (v) u.voice = v;
@@ -890,8 +901,12 @@ function hfSpeak() {
   try { speechSynthesis.speak(u); } catch { hfSpoken(); }
 }
 function hfSpoken() {
-  hf.utter = null; hf.speaking = false; hf.startAt = Date.now() + 300; hf.idleAt = Date.now() + HF_IDLE;
-  if (hf.rec && !hf.rec._barged) { hfDrop(); hf.rec = null; }      // the tail of its own reply must not become your next task
+  hf.utter = null; hf.speaking = false; hf.spokeAt = Date.now(); hf.startAt = Date.now() + 300; hf.idleAt = Date.now() + HF_IDLE;
+  if (hf.rec && !hf.rec._barged) {
+    if (RamVoice.begun(hf.heard, hf.saying)) {      // you started talking over its last words: keep listening to your sentence
+      hf.rec._barged = true; hf.over = hf.saying; hf.interim = hf.heard; hf.flushAt = Date.now() + RamVoice.endWait(hf.heard, hfPause(), false);
+    } else { hfDrop(); hf.rec = null; }      // the tail of its own reply must not become your next task
+  }
   hfUI();
 }
 function hfHush() { hf.queue = []; const was = hf.speaking; try { speechSynthesis.cancel(); } catch { } if (was) hfSpoken(); }
@@ -915,6 +930,13 @@ $("#hf").onclick = () => hf.on ? hfStop() : hfStart();
 $("#hfhush").onclick = hfHush;
 $("#hfsay").onchange = async e => { const on = e.target.checked; if (S?.settings) S.settings.voice_replies = on; if (!on) hfHush(); try { await api("/settings", "POST", { voice_replies: on }); } catch (x) { toast(x.message); } };
 document.addEventListener("keydown", e => { if (e.key === "Escape" && hf.on) { if (hf.speaking) hfHush(); else if (hf.text || hf.interim) { hf.text = hf.interim = ""; hf.flushAt = 0; hfDrop(); hf.note = "Discarded. Listening."; hfRelease(); hfUI(); } } });
+let wakeTimer = 0;
+function wakeHeard(w) {      // what the wake phrase listener last made of the sound
+  const h = w.heard[w.heard.length - 1], ago = s => s < 2 ? "just now" : s < 90 ? s + " s ago" : Math.round(s / 60) + " min ago";
+  const ear = w.problem ? ` Windows reports: ${w.problem}.` : "";
+  if (!h) return (w.sound_ago === null ? "No sound from the microphone yet." : `Sound heard ${ago(w.sound_ago)}, but no known phrase yet.`) + ear;
+  return `Last heard “${h.text}” ${ago(h.ago)}` + ({ woke: ": that switched voice on.", unclear: S.settings.wake_strict ? ", but not clearly enough for “Only when very clear”." : ` faintly. Say it once more and it counts.` }[h.result] || ": not the wake phrase.") + ear;
+}
 async function hfKeyLoop() {     // Ctrl+Alt+H, pressed in any app
   let n = -1;
   for (;;) {
@@ -1125,7 +1147,8 @@ async function renderSettings() {
       <span class="muted small" style="flex:0 0 auto">Hold the mic button (or Ctrl+M) while you speak, let go to send</span></div>
     <p class="muted small">Hands-free: press Hands-free under the task box, or Ctrl+Alt+H in any app, and just talk. Say “stop” to stop the task and “stop listening” to turn it off. A spoken yes never sends or deletes anything: you press the button. Edge turns your speech into text online. Replies use a voice on this PC when there is one for the language, otherwise Edge's online voice.</p>
     <div class="row"><label class="tog"><input type="checkbox" id="g-wake" ${s.wake_word ? "checked" : ""}> Listen for a wake phrase: say it and hands-free voice switches on</label>
-      <input id="g-wphrase" value="${esc(s.wake_phrase || "hey ram ai")}" style="max-width:12em" aria-label="Wake phrase"><button class="ghost" id="g-wsave">Save phrase</button></div>
+      <input id="g-wphrase" value="${esc(s.wake_phrase || "hey ram ai")}" style="max-width:12em" aria-label="Wake phrase"><button class="ghost" id="g-wsave">Save phrase</button>
+      <select id="g-wstrict" aria-label="How easily the wake phrase is accepted"><option value="" ${s.wake_strict ? "" : "selected"}>Wakes easily (recommended)</option><option value="1" ${s.wake_strict ? "selected" : ""}>Only when very clear</option></select></div>
     <p class="muted small" id="g-wstat">The wake phrase is recognised by Windows on this PC; nothing is sent anywhere. The microphone stays on in the background while this is switched on (Windows shows the microphone icon).</p>
     <div class="row"><label for="g-vpause">Hands-free waits</label><select id="g-vpause">${[[1.5, "1.5 seconds"], [2, "2 seconds (recommended)"], [2.5, "2.5 seconds"], [3, "3 seconds"], [4, "4 seconds"]].map(([v, n]) => `<option value="${v}" ${Number(s.voice_pause || 2) === v ? "selected" : ""}>${n}</option>`).join("")}</select>
       <span class="muted small" style="flex:0 0 auto">of silence before your sentence counts as finished (twice as long after “and”, “um”)</span></div>
@@ -1205,10 +1228,12 @@ async function renderSettings() {
   $("#g-dock").onchange = guard(async () => { const v = $("#g-dock").value; await api("/settings", "POST", v === "off" ? { dock_while_working: false } : { dock_while_working: true, work_view: v }); toast("Saved. It applies from the next task."); });
   $("#g-vlang").onchange = guard(async () => { await api("/settings", "POST", { voice_lang: $("#g-vlang").value }); S.settings.voice_lang = $("#g-vlang").value; toast("Voice language saved"); });
   const wakeStat = () => api("/voice/wake").then(w => { $("#g-wstat").textContent = !w.enabled ? "Off. When on, the phrase is recognised by Windows on this PC and nothing is sent anywhere; the microphone stays on in the background (Windows shows its icon)."
-    : w.error ? "Wake phrase not working: " + w.error : w.paused_for_hands_free ? "Hands-free is on now; the wake phrase is listened for again when it turns off." : w.listening ? `Listening for “${w.phrase}”.` : "Starting…"; }).catch(() => { });
-  wakeStat();
+    : w.error ? "Wake phrase not working: " + w.error : w.paused_for_hands_free ? "Hands-free is on now; the wake phrase is listened for again when it turns off." : w.listening ? `Listening. Say “${w.phrase}”${w.name ? ` or just “${w.name}”` : ""}. ` + wakeHeard(w) : "Starting…"; }).catch(() => { });
+  wakeStat(); clearInterval(wakeTimer);
+  wakeTimer = setInterval(() => { if (!$("#view-set").classList.contains("hidden") && !document.hidden) wakeStat(); }, 1500);     // live, so you can try the phrase here
   $("#g-wake").onchange = guard(async () => { const on = $("#g-wake").checked; await api("/settings", "POST", { wake_word: on }); S.settings.wake_word = on; toast(on ? `Say “${$("#g-wphrase").value.trim() || "hey ram ai"}” to start hands-free voice.` : "Wake phrase off."); setTimeout(wakeStat, 2500); });
   $("#g-wsave").onclick = guard(async () => { const v = $("#g-wphrase").value.replace(/\s+/g, " ").trim().toLowerCase(); if (v.split(" ").length < 2) { toast("Use at least two words, for example “hey ram ai”.", 5000); return; } await api("/settings", "POST", { wake_phrase: v }); S.settings.wake_phrase = v; toast("Wake phrase saved"); setTimeout(wakeStat, 2500); });
+  $("#g-wstrict").onchange = guard(async () => { const v = !!$("#g-wstrict").value; await api("/settings", "POST", { wake_strict: v }); S.settings.wake_strict = v; toast("Saved"); wakeStat(); });
   $("#g-vpause").onchange = guard(async () => { const v = Number($("#g-vpause").value); await api("/settings", "POST", { voice_pause: v }); S.settings.voice_pause = v; toast("Saved"); });
   $("#g-barge").onchange = guard(async () => { const v = $("#g-barge").checked; await api("/settings", "POST", { voice_barge_in: v }); S.settings.voice_barge_in = v; toast("Saved"); });
   $("#g-route").onchange = guard(async () => { await api("/settings", "POST", { tool_routing: $("#g-route").checked }); toast("Saved"); });

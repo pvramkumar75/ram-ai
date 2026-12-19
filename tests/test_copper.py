@@ -103,7 +103,8 @@ async def test_the_agent_cannot_delete_a_schedule_without_asking(app):
     assert "DELETE SCHEDULE: Rates" in ap[0]["summary"] and app.scheduler.get(s["id"])
     app.approvals.decide(ap[0]["id"], "approve")
     await wait_for(lambda: app.scheduler.get(s["id"]) is None)
-    kept = json.loads(app.db.one("SELECT data FROM audit WHERE event='schedule_deleted'")["data"])
+    row = await wait_for(lambda: app.db.one("SELECT data FROM audit WHERE event='schedule_deleted'"))     # written just after the delete
+    kept = json.loads(row["data"])
     assert kept["title"] == "Rates" and kept["spec"]["kind"] == "hourly"          # enough to put it back
 
 

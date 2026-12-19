@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "RAM AI"
-VERSION = "0.11.1"
+VERSION = "0.11.2"
 
 
 def data_dir() -> Path:
@@ -145,6 +145,7 @@ DEFAULTS: dict[str, Any] = {
     "voice_barge_in": True,      # hands-free: talking while RAM AI speaks cuts it off; talking during a task pauses it until you finish
     "wake_word": False,          # listen for the wake phrase in the background and switch hands-free on when it is heard
     "wake_phrase": "hey ram ai",
+    "wake_strict": False,        # True: only a clear hearing wakes it (for a room where others talk); False: faint ones count too
     "auto_routine": True,        # read-only commands (date, programs, memory, file lists) and opening your documents run without asking
     "tool_routing": True,        # send the model only the tools a task needs (faster, cheaper); off = all tools every step
     "update_check": True,        # tell me when a newer RAM AI release exists

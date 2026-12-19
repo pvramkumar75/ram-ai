@@ -100,10 +100,16 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
             def leave():             # after the answer has gone out; a task that started meanwhile keeps this copy open
                 if handover.busy(app):
                     app.stale = handover.busy(app)
+                    app.wake.start()
                 else:
                     handover.exit_now()
 
-            asyncio.get_running_loop().call_later(0.3, leave)
+            async def let_go():      # the microphone first: the new copy listens right away
+                await asyncio.sleep(0.3)
+                await asyncio.to_thread(app.wake.stop, 5.0)
+                leave()
+
+            app.leaving = asyncio.create_task(let_go())
         return r
 
     @api.post("/api/settings")

@@ -83,18 +83,26 @@ class Indicator:
 class VoiceKey:
     """Ctrl+Alt+H: tells the RAM AI window to switch hands-free voice on or off. Pressed with no window open, it opens one."""
 
-    FRESH = 12.0     # a window that opens this soon after the press still reacts to it
+    FRESH = 30.0     # a window that opens this soon after the press still reacts to it (Edge can be slow to start)
 
     def __init__(self, app=None):
         self.app = app
         self.n, self.at, self.ok = 0, 0.0, False      # ok: Windows gave us the shortcut (another program may own it)
         self.waiting, self.seen = 0, 0.0              # windows listening right now / when one last was
+        self.taken = 0                                # the last press a window already reacted to (a reloaded window must not repeat it)
         self.open_window = None                       # set at start-up
         self.kind = "key"                             # what the last signal was: "key" (Ctrl+Alt+H, on/off) or "wake" (on only)
 
     def wake(self) -> None:
-        """The wake phrase was heard: switch hands-free ON (never off), showing the window."""
+        """The wake phrase was heard: switch hands-free ON (never off), showing the window. The short sound comes at once,
+        so you know it heard you while the window gets ready (Edge may not speak first in a window nobody clicked)."""
         self.press("wake")
+        try:
+            import winsound
+
+            winsound.PlaySound("SystemAsterisk", winsound.SND_ALIAS | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        except Exception:
+            pass
 
     def press(self, kind: str = "key") -> None:
         """Called on the hotkey thread (or the wake-word thread)."""
@@ -118,13 +126,21 @@ class VoiceKey:
         from . import uia
 
         for h, _t in uia.windows():
-            if uia.is_ramai_window(h) and uia.classname(h) != "TkTopLevel" and ctypes.windll.user32.IsIconic(h):
-                ctypes.windll.user32.ShowWindow(h, 4)      # SW_SHOWNOACTIVATE
+            if uia.is_ramai_window(h) and uia.classname(h) != "TkTopLevel":
+                u = ctypes.windll.user32
+                if u.IsIconic(h):
+                    u.ShowWindow(h, 4)      # SW_SHOWNOACTIVATE
+                if self.kind == "wake":     # it may be behind other windows: put it on top of them, still without the keyboard
+                    for after in (-1, -2):  # HWND_TOPMOST, then HWND_NOTOPMOST
+                        u.SetWindowPos(ctypes.c_void_p(h), ctypes.c_void_p(after), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+                    break
 
     async def wait(self, after: int, seconds: float = 25.0) -> dict:
         if after < 0:       # a window that has just opened
             self.seen = time.monotonic()
-            return {"n": self.n, "ok": self.ok, "pressed": bool(self.n) and time.monotonic() - self.at < self.FRESH, "wake": self.kind == "wake"}
+            fresh = self.n > self.taken and time.monotonic() - self.at < self.FRESH
+            self.taken = self.n
+            return {"n": self.n, "ok": self.ok, "pressed": fresh, "wake": self.kind == "wake"}
         self.waiting += 1
         try:
             end = time.monotonic() + seconds
@@ -133,6 +149,7 @@ class VoiceKey:
         finally:
             self.waiting -= 1
             self.seen = time.monotonic()
+        self.taken = self.n
         return {"n": self.n, "ok": self.ok, "pressed": self.n != after, "wake": self.kind == "wake"}
 
 
