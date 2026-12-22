@@ -133,6 +133,7 @@ async def test_a_question_is_answered_by_text_but_cannot_lift_limits(app):
 
 
 async def test_mouse_control_is_only_allowed_by_button(app):
+    app.settings.set("always_allow_control", False)       # for someone who wants to be asked: words never grant it
     app.registry.register(Tool("fake_ctl", "x", Say, lambda a, c: {}, Risk.LOW, 5, control=True))
     app.executor.locked = lambda: False
     app.deepseek = FakeDeepSeek([tool_call("fake_ctl", {}), final("ok")])

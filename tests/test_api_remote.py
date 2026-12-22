@@ -147,7 +147,7 @@ async def test_temperature_fallback(app, monkeypatch):
 
     sent = []
 
-    async def fake_post(c, url, headers, payload, retries=3):
+    async def fake_post(c, url, headers, payload, retries=3, **kw):
         sent.append(dict(payload))
         if "temperature" in payload:
             raise providers.ProviderError("HTTP 400: Unsupported value: 'temperature' does not support 0.2")
@@ -177,7 +177,7 @@ async def test_sarvam_provider(app, monkeypatch):
     assert "deepseekv4.1-flash-1017" in models and "sarvam-105b" not in models  # only tool-capable models offered
     sent = []
 
-    async def fake_post(c, url, headers, payload, retries=3):
+    async def fake_post(c, url, headers, payload, retries=3, **kw):
         sent.append((url, headers, payload))
         return {"choices": [{"message": {"content": "ok"}}]}
 

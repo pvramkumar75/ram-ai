@@ -29,7 +29,7 @@ Windows Firewall: allow inbound TCP 8766 **only on the Tailscale interface/profi
 - Audit log: Settings → History; retention 90 days by default; Clear history/Export available.
 
 ### Hands-free voice and privacy
-Edge turns your speech into text with its online speech service, so what the microphone hears while hands-free is on leaves this PC. Turn it off in meetings; it turns itself off after 3 quiet minutes. Replies use a voice installed on this PC when there is one for the language, otherwise Edge's online voice. Untick "Speak replies" to keep results off the speakers.
+Edge turns your speech into text with its online speech service, so what the microphone hears while hands-free is on leaves this PC. Turn it off in meetings; it turns itself off after 3 quiet minutes. Replies use Microsoft's natural online voices by default, so the spoken text goes to Microsoft; turn that off in Settings to use only voices installed on this PC. Untick "Speak replies" (or press Ctrl+Alt+M) to keep results off the speakers.
 
 ## 7. Troubleshooting
 | Problem | Fix |

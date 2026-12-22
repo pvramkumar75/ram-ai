@@ -175,14 +175,50 @@ def t_search(a: SearchArgs, ctx):
         from ..policy import ELEVATED
 
         starts = [str(Path.home())] if ELEVATED.get() else [r["path"] for r in _roots(ctx)]
-    deadline = time.time() + 25
-    results, scanned, truncated = [], 0, False
-    for start in starts:
+    from . import find
+
+    got = find.names(starts, terms, exts, after, before, a.max_results, ctx.stopped, prune=not a.root)
+
+    def row(path, size, mtime, **more):
+        return {"path": path, "size": size, "modified": dt.datetime.fromtimestamp(mtime).strftime("%Y-%m-%d"), **more}
+
+    results, scanned = [row(*h) for h in got["hits"]], got["scanned"]
+    truncated = bool(got["left"]) or got["found"] > len(results)
+    notes = []
+    off = [s for s in got["left"] if find.is_network(s)]
+    if off:
+        notes.append(f"{len(off)} network folder(s) could not be reached, so they were not searched (office network or VPN off?): " + ", ".join(off[:6]))
+    if len(got["left"]) > len(off):
+        notes.append("Not searched to the end: " + ", ".join(s for s in got["left"] if s not in off)[:300] + ". Pass root= or a more specific word.")
+    if not a.root:
+        notes.append("Windows, program and cache folders are left out; pass root= to search inside one.")
+    if not a.search_content or len(results) >= a.max_results:
+        return {"count": len(results), "scanned": scanned, "truncated": truncated, "results": results, "notes": notes}
+
+    # words inside documents: Windows' index knows them at once; folders it does not cover are read file by file
+    have = {r["path"].lower() for r in results}
+    texts, covered = find.indexed_text(find.distinct(starts), terms)
+    for f in texts:
+        try:
+            fp = pol.resolve(f, must_exist=True)
+            st = fp.stat()
+        except (PolicyError, OSError):
+            continue
+        if str(fp).lower() in have or (exts and fp.suffix.lower() not in exts) or (after and st.st_mtime < after) or (before and st.st_mtime > before):
+            continue
+        have.add(str(fp).lower())
+        results.append(row(str(fp), st.st_size, st.st_mtime, snippet="(the words are in the text of this file)"))
+        if len(results) >= a.max_results:
+            break
+    deadline = time.time() + 20
+    for start in [s for s in find.distinct(starts) if s not in covered and s not in got["left"]]:
+        if len(results) >= a.max_results:
+            break
         for dirpath, dirnames, filenames in os.walk(start):
             if ctx.stopped() or time.time() > deadline:
                 truncated = True
                 break
-            dirnames[:] = [d for d in dirnames if not is_blocked(Path(dirpath) / d)]
+            dirnames[:] = [d for d in dirnames if (a.root or d.lower() not in find.NOISE) and not is_blocked(Path(dirpath) / d)]
             for fn in filenames:
                 p = Path(dirpath) / fn
                 if is_blocked(p):
@@ -190,7 +226,7 @@ def t_search(a: SearchArgs, ctx):
                 ext = p.suffix.lower()
                 if exts and ext not in exts:
                     continue
-                if not exts and a.search_content and ext not in DOC_EXT:
+                if ext not in DOC_EXT or str(p).lower() in have:
                     continue
                 try:
                     st = p.stat()
@@ -198,12 +234,8 @@ def t_search(a: SearchArgs, ctx):
                     continue
                 if (after and st.st_mtime < after) or (before and st.st_mtime > before):
                     continue
-                scanned += 1
-                name_l = fn.lower()
                 snippet = None
-                if all(t in name_l or t in str(p.parent).lower() for t in terms):
-                    hit = True
-                elif a.search_content and ext in DOC_EXT and st.st_size < 15 * 1024 * 1024:
+                if st.st_size < 15 * 1024 * 1024:
                     try:
                         text = extract_text(p, 100_000)
                     except Exception:
@@ -224,7 +256,7 @@ def t_search(a: SearchArgs, ctx):
                         break
             if len(results) >= a.max_results:
                 break
-    return {"count": len(results), "scanned": scanned, "truncated": truncated, "results": results}
+    return {"count": len(results), "scanned": scanned, "truncated": truncated, "results": results, "notes": notes}
 
 
 def t_read(a: ReadArgs, ctx):
@@ -236,9 +268,11 @@ def t_read(a: ReadArgs, ctx):
 def t_sheet(a: SheetArgs, ctx):
     p = ctx.app.policy.resolve(a.path, must_exist=True)
     ext = p.suffix.lower()
-    if ext in (".csv", ".tsv"):
+    if ext in (".csv", ".tsv", ".txt"):
         with open(p, newline="", encoding="utf-8", errors="replace") as f:
-            rows = list(csv.reader(f, delimiter="\t" if ext == ".tsv" else ","))
+            tabbed = ext == ".tsv" or (ext == ".txt" and "\t" in f.read(4000))
+            f.seek(0)
+            rows = list(csv.reader(f, delimiter="\t" if tabbed else ","))
         sel = rows[a.start_row - 1: a.start_row - 1 + a.max_rows]
         return {"path": str(p), "total_rows": len(rows), "rows": sel}
     import openpyxl

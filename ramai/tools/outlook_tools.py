@@ -13,6 +13,7 @@ from pydantic import Field, field_validator
 
 from ..signoff import strip_ai_signoff, strip_closing_block
 
+from .. import show
 from ..policy import BLOCKED_FILE, PolicyError, Risk
 from . import outlook as _ol
 from . import outlook_com as oc
@@ -39,7 +40,7 @@ def _open_outlook_window(ctx):
     try:
         from .apps import launch
 
-        launch(ctx.app, "Outlook")  # the user sees the app; COM then works against the running instance
+        launch(ctx.app, "Outlook", ctx=ctx)  # the user sees the app; COM then works against the running instance
     except Exception:
         pass
 
@@ -239,12 +240,29 @@ async def t_find_person(a: FindPersonArgs, ctx):
                     "The approval card shows who was picked, so the user can correct it."}
 
 
+async def _shown(view, search: str, sent: bool, label: str, fn, *args):
+    """Run fn(*args) while Outlook shows the same thing on the screen. The showing can fail; the result does not depend on it."""
+    if not view or not await asyncio.to_thread(view.open):
+        return await asyncio.to_thread(fn, *args)
+    work = asyncio.create_task(asyncio.to_thread(fn, *args))
+    await asyncio.to_thread(view.folder, search, sent, label)
+    return await work
+
+
+def _person(who: str) -> str:
+    """For Outlook's search box: a name in quotes."""
+    return '"' + who.replace('"', " ").strip() + '"'
+
+
 async def t_search(a: SearchArgs, ctx):
     if a.query.strip() in ("", "*", "all", "received:today"):  # not a keyword search: list by date instead
         return await t_list(ListArgs(since="today"), ctx)
     if backend(ctx.app) == "com":
-        await asyncio.to_thread(_open_outlook_window, ctx)
-        return {"messages": await asyncio.to_thread(oc.search, a.query, a.folder, a.top, a.search_body, a.days)}
+        view = show.mail(ctx)
+        if not view:
+            await asyncio.to_thread(_open_outlook_window, ctx)
+        return {"messages": await _shown(view, a.query, a.folder == "sent", f"Searching: {a.query}",
+                                         oc.search, a.query, a.folder, a.top, a.search_body, a.days)}
     q = " ".join(a.query.replace('"', " ").split())
     d = await _ol.graph(ctx, "GET", "/me/messages", params={
         "$search": f'"{q}"', "$top": a.top, "$select": "id,subject,from,receivedDateTime,hasAttachments,bodyPreview"},
@@ -257,7 +275,10 @@ async def t_search(a: SearchArgs, ctx):
 async def t_read(a: ReadArgs, ctx):
     mid = _ol._id(a.message_id)
     if backend(ctx.app) == "com":
-        return await asyncio.to_thread(oc.read, mid, a.max_chars)
+        view = show.mail(ctx, keep=True)
+        if view:
+            await asyncio.to_thread(view.open)
+        return await asyncio.to_thread(oc.read, mid, a.max_chars, view)
     m = await _ol.graph(ctx, "GET", f"/me/messages/{mid}", params={"$select": "id,subject,from,toRecipients,receivedDateTime,body,hasAttachments,conversationId"},
                         headers={"Prefer": 'outlook.body-content-type="text"'})
     atts = []
@@ -458,7 +479,7 @@ async def t_quick_send(a: SendEmailArgs, ctx):
 
 class ListArgs(Args):
     since: str = Field("today", description="'today', 'yesterday', '3d' (last 3 days), '12h', 'this week' or a date 'YYYY-MM-DD'")
-    until: str | None = Field(None, description="Optional end date 'YYYY-MM-DD' (inclusive) or 'today'")
+    until: str | None = Field(None, description="Optional end day, included: 'today', 'yesterday' or 'YYYY-MM-DD'")
     folders: str = Field("inbox_and_subfolders", pattern="^(inbox|inbox_and_subfolders|sent)$",
                          description="Received mail lives in the Inbox and its rule subfolders; Focused/Other are both in Inbox")
     unread_only: bool = False
@@ -480,8 +501,13 @@ class ReadManyArgs(Args):
 async def t_list(a: ListArgs, ctx):
     if backend(ctx.app) == "com":
         try:
-            res = await asyncio.to_thread(oc.list_messages, a.since, a.until, a.folders, a.unread_only, a.sender, a.limit, 300,
-                                          a.addressed, a.recipient)
+            oc.parse_since(a.since, a.until)         # a wrong date is said before anything moves on the screen
+            me = (a.recipient or "").lower() in ("me", "myself", "self")
+            find = (f"from:{_person(a.sender)}" if a.sender else f"to:{_person(a.recipient)}" if a.recipient and not me
+                    else "isread:no" if a.unread_only else "")
+            label = f"Mails from {a.sender}" if a.sender else f"Mails to {a.recipient}" if a.recipient and not me else "Unread mails" if find else ""
+            res = await _shown(show.mail(ctx), find, a.folders == "sent", label,
+                               oc.list_messages, a.since, a.until, a.folders, a.unread_only, a.sender, a.limit, 300, a.addressed, a.recipient)
         except ValueError as e:
             raise PolicyError(str(e))
         _learn_from_messages(ctx, res.get("messages"))
@@ -530,9 +556,16 @@ async def t_list(a: ListArgs, ctx):
 async def t_read_many(a: ReadManyArgs, ctx):
     ids = [_ol._id(i) for i in a.ids]
     if backend(ctx.app) == "com":
-        msgs = await asyncio.to_thread(oc.read_many, ids, a.max_chars)
+        view = show.mail(ctx, keep=len(ids) == 1)
+        if view:
+            await asyncio.to_thread(view.open)
+        msgs = await asyncio.to_thread(oc.read_many, ids, a.max_chars, view, stop=ctx.stopped)
         _learn_from_messages(ctx, msgs)
-        return {"messages": msgs}
+        left = ids[len(msgs):]
+        if not left:
+            return {"messages": msgs}
+        return {"messages": msgs, "not_read_yet": left,
+                "note": "Reading goes mail by mail, so it paused here with these read. Call outlook_read_many again with not_read_yet only if the task needs them."}
     out = []
     for i in ids:
         try:

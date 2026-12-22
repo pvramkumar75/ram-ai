@@ -1,6 +1,8 @@
-"""While a task runs, the work stays in view and RAM AI gets out of its way. Two layouts (setting work_view):
+"""While a task runs, the work stays in view and RAM AI gets out of its way. Three layouts (setting work_view):
 
-- "mini" (default): RAM AI shrinks to a small window that stays on top and can be dragged anywhere. It shows what the
+- "hide" (default): the RAM AI window is minimised, so only the window of the task is on the screen. It comes back as the
+  small window when an approval or question needs you (and goes away again once it is answered), and when you call it.
+- "mini": RAM AI shrinks to a small window that stays on top and can be dragged anywhere. It shows what the
   agent is doing, approvals, Talk, Pause and Stop; clicking it opens the full window. The apps keep their own size.
 - "side": RAM AI docks on the right edge (on top), the apps the agent works in are kept on the left.
 
@@ -15,7 +17,7 @@ from ctypes import wintypes
 u32 = ctypes.windll.user32
 HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
 SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SWP_NOMOVE, SWP_NOSIZE = 0x0010, 0x0004, 0x0040, 0x0002, 0x0001
-SW_RESTORE, SW_MAXIMIZE = 9, 3
+SW_RESTORE, SW_MAXIMIZE, SW_SHOWMINNOACTIVE = 9, 3, 7
 GWL_STYLE, GWL_EXSTYLE = -16, -20
 WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TOPMOST = 0x00C00000, 0x00000080, 0x00000008
 
@@ -92,8 +94,9 @@ class Dock:
         self._lock = threading.Lock()
         self.full: set[int] = set()        # work windows that need the whole screen: never squeezed to the left
         self.minimized: list[int] = []     # windows moved out of the way; restored when the last task ends
-        self.view = None                   # while a task runs: "mini", "full" (the user opened it) or "side"
+        self.view = None                   # while a task runs: "hidden", "mini", "full" (the user opened it) or "side"
         self.tall = False                  # the small window is taller while an approval waits
+        self.hide_after = False            # the small window came back for an approval: minimise it again once that is answered
 
     def enabled(self) -> bool:
         try:
@@ -108,7 +111,7 @@ class Dock:
             m = self.app.settings.get("work_view", "mini")
         except Exception:
             m = "mini"
-        return m if m in ("mini", "side") else "mini"
+        return m if m in ("hide", "mini", "side") else "hide"
 
     def _find_ramai(self, minimised_too: bool = False):
         from . import uia
@@ -164,10 +167,13 @@ class Dock:
         """The user clicked the small window: the full window again, at its old size, until they shrink it or the task ends."""
         with self._lock:
             h = self.ramai
-            if not h or not u32.IsWindow(h) or self.view != "mini":
+            if not h or not u32.IsWindow(h) or self.view not in ("mini", "hidden"):
                 return False
             self._remember_mini()
+            self.hide_after = False
             (l, t, r, b), was_max = self.saved[0], self.saved[1]
+            if u32.IsIconic(h):
+                u32.ShowWindow(h, SW_RESTORE)
             u32.SetWindowPos(h, HWND_NOTOPMOST, l, t, r - l, b - t, SWP_SHOWWINDOW)
             if was_max:
                 u32.ShowWindow(h, SW_MAXIMIZE)
@@ -188,6 +194,25 @@ class Dock:
                 self.tall = bool(tall)
                 if self.view == "mini":
                     self._place_mini()
+            if not tall and self.hide_after and self.view == "mini":    # the approval is answered: out of the way again
+                self._hide()
+
+    def _hide(self) -> None:
+        """Minimise the RAM AI window, so only the work shows."""
+        h = self.ramai
+        self.hide_after = False
+        if not h or not u32.IsWindow(h):
+            return
+        self._remember_mini()
+        self.tall = False
+        u32.SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+        u32.ShowWindow(h, SW_SHOWMINNOACTIVE)
+        self.view = "hidden"
+
+    def hidden(self) -> bool:
+        """True while the RAM AI window is out of sight because of a task (the voice badge shows then)."""
+        h = self.ramai
+        return bool(h and self.view == "hidden" and u32.IsWindow(h) and u32.IsIconic(h))
 
     def clear_point(self, x: int, y: int) -> None:
         """The agent is about to click at (x, y): if the small window is there, move it to the other side first, so the
@@ -215,7 +240,7 @@ class Dock:
             mode = self.mode()
             if self.users > 1 or mode == "off":
                 return
-            h = self._find_ramai(minimised_too=mode == "mini")
+            h = self._find_ramai(minimised_too=mode in ("hide", "mini"))
             if not h:
                 return                                   # no RAM AI window (terminal use): nothing to arrange
             iconic = bool(u32.IsIconic(h))
@@ -224,6 +249,11 @@ class Dock:
             self.ramai, self.saved = h, (_rect(h), bool(u32.IsZoomed(h)), iconic)
             self.area = work_area(h)
             self.tall = False
+            self.hide_after = False
+            if mode == "hide":
+                self.view = "hidden"
+                u32.ShowWindow(h, SW_SHOWMINNOACTIVE)        # the work window is what the user sees
+                return
             if mode == "mini":
                 self.view = None
                 self._place_mini()
@@ -255,8 +285,9 @@ class Dock:
             if w != self.ramai and w not in self.minimized:
                 self.minimized.append(w)
 
-    def reveal(self) -> None:
-        """Bring the docked RAM AI panel back (an approval or question is waiting for the user)."""
+    def reveal(self, hide_after: bool = False) -> None:
+        """Bring the docked RAM AI panel back (an approval or question is waiting for the user, or the user called it).
+        hide_after: it goes out of sight again once the approval is answered."""
         from . import uia
 
         for w in list(self.minimized):     # RAM AI window that was merely covering the work (not docked)
@@ -264,6 +295,12 @@ class Dock:
                 u32.ShowWindow(w, SW_RESTORE)
                 self.minimized.remove(w)
         h = self.ramai
+        if h and u32.IsWindow(h) and self.view == "hidden":      # minimised for the task: back as the small window
+            if u32.IsIconic(h):
+                with self._lock:
+                    self.hide_after = hide_after
+                    self._place_mini()
+            return
         if h and u32.IsWindow(h) and u32.IsIconic(h):
             if self.view == "mini":
                 self._place_mini()
@@ -274,13 +311,16 @@ class Dock:
             al, at, ar, ab = self.area
             u32.SetWindowPos(h, HWND_TOPMOST, self.dock_left, at, ar - self.dock_left, ab - at, SWP_NOACTIVATE | SWP_SHOWWINDOW)
 
-    def stop(self) -> None:
+    def stop(self, behind: bool = False) -> None:
+        """behind: the task ended by opening something for the user: the RAM AI window goes back to its place behind that."""
         with self._lock:
             self.users = max(0, self.users - 1)
             if self.users:
                 return
             from . import view
 
+            front = u32.GetForegroundWindow() if behind else None
+            front = front if self._is_work_window(front) else None
             view.restore(self.minimized)
             self.minimized.clear()
             self.full.clear()
@@ -289,15 +329,20 @@ class Dock:
             self._stop.set()
             self._remember_mini()
             h, (rect, was_max, was_iconic) = self.ramai, self.saved
-            self.ramai, self.view, self.tall = None, None, False
+            self.ramai, self.view, self.tall, self.hide_after = None, None, False, False
             try:
                 if u32.IsWindow(h):
                     l, t, r, b = rect
                     if u32.IsIconic(h):
                         u32.ShowWindow(h, SW_RESTORE)
-                    u32.SetWindowPos(h, HWND_NOTOPMOST, l, t, r - l, b - t, SWP_NOACTIVATE)
+                    u32.SetWindowPos(h, front or HWND_NOTOPMOST, l, t, r - l, b - t, SWP_NOACTIVATE)
                     if was_max:
                         u32.ShowWindow(h, SW_MAXIMIZE)
+                    if front:
+                        u32.SetWindowPos(h, front, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+                        from . import uia
+
+                        uia.focus_window(front)
                     if was_iconic:                       # it was minimised before the task: minimised again
                         u32.ShowWindow(h, 7)             # SW_SHOWMINNOACTIVE
             except Exception:

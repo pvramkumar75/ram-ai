@@ -4,8 +4,27 @@ from __future__ import annotations
 from ctypes import POINTER, c_float, c_int, c_uint, c_void_p
 
 
-def _open():
+def default_device():
+    """The default microphone (IMMDevice). Raises when there is none."""
     from comtypes import CLSCTX_ALL, COMMETHOD, GUID, HRESULT, CoCreateInstance, IUnknown
+
+    def m(name, *args):
+        return COMMETHOD([], HRESULT, name, *args)
+
+    class Device(IUnknown):          # IMMDevice
+        _iid_ = GUID("{D666063F-1587-4E43-81F1-B948E807363F}")
+        _methods_ = [m("Activate", (["in"], POINTER(GUID)), (["in"], c_int), (["in"], c_void_p), (["out"], POINTER(POINTER(IUnknown))))]
+
+    class Devices(IUnknown):         # IMMDeviceEnumerator
+        _iid_ = GUID("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        _methods_ = [m("EnumAudioEndpoints", (["in"], c_int), (["in"], c_int), (["out"], POINTER(c_void_p))),
+                     m("GetDefaultAudioEndpoint", (["in"], c_int), (["in"], c_int), (["out"], POINTER(POINTER(Device))))]
+
+    return CoCreateInstance(GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}"), Devices, CLSCTX_ALL).GetDefaultAudioEndpoint(1, 0)
+
+
+def _open():
+    from comtypes import CLSCTX_ALL, COMMETHOD, GUID, HRESULT, IUnknown
 
     def m(name, *args):
         return COMMETHOD([], HRESULT, name, *args)
@@ -26,16 +45,7 @@ def _open():
                      m("GetChannelVolumeLevelScalar", (["in"], c_uint), (["out"], POINTER(c_float))),
                      m("SetMute", (["in"], c_int), (["in"], c_void_p)), m("GetMute", (["out"], POINTER(c_int)))]
 
-    class Device(IUnknown):          # IMMDevice
-        _iid_ = GUID("{D666063F-1587-4E43-81F1-B948E807363F}")
-        _methods_ = [m("Activate", (["in"], POINTER(GUID)), (["in"], c_int), (["in"], c_void_p), (["out"], POINTER(POINTER(IUnknown))))]
-
-    class Devices(IUnknown):         # IMMDeviceEnumerator
-        _iid_ = GUID("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
-        _methods_ = [m("EnumAudioEndpoints", (["in"], c_int), (["in"], c_int), (["out"], POINTER(c_void_p))),
-                     m("GetDefaultAudioEndpoint", (["in"], c_int), (["in"], c_int), (["out"], POINTER(POINTER(Device))))]
-
-    dev = CoCreateInstance(GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}"), Devices, CLSCTX_ALL).GetDefaultAudioEndpoint(1, 0)
+    dev = default_device()
     return [dev.Activate(i._iid_, CLSCTX_ALL, None).QueryInterface(i) for i in (Meter, Volume)]
 
 
@@ -64,7 +74,7 @@ class Mic:
 class Silence:
     """Tells a dead microphone from a quiet room: a live one always shows a little noise, a dead one exactly zero."""
 
-    def __init__(self, limit: float = 20.0):
+    def __init__(self, limit: float = 8.0):
         self.limit, self.since = limit, None
 
     def check(self, reading: tuple[float, bool] | None, now: float) -> str:

@@ -23,7 +23,8 @@ _uia = None
 CT = {"button": U.UIA_ButtonControlTypeId, "edit": U.UIA_EditControlTypeId, "dataitem": U.UIA_DataItemControlTypeId,
       "listitem": U.UIA_ListItemControlTypeId, "menuitem": U.UIA_MenuItemControlTypeId, "text": U.UIA_TextControlTypeId,
       "checkbox": U.UIA_CheckBoxControlTypeId, "combobox": U.UIA_ComboBoxControlTypeId, "tabitem": U.UIA_TabItemControlTypeId,
-      "hyperlink": U.UIA_HyperlinkControlTypeId, "document": U.UIA_DocumentControlTypeId, "group": U.UIA_GroupControlTypeId}
+      "hyperlink": U.UIA_HyperlinkControlTypeId, "document": U.UIA_DocumentControlTypeId, "group": U.UIA_GroupControlTypeId,
+      "treeitem": U.UIA_TreeItemControlTypeId}
 CT_NAMES = {v: k for k, v in CT.items()}
 
 

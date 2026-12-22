@@ -152,7 +152,7 @@ def t_ask(a: AskArgs, ctx):
     # wait for the answer to appear and stop growing
     t0, last, stable, answer = time.time(), None, 0, ""
     while time.time() - t0 < a.timeout_seconds:
-        _stop_check(ctx)
+        _stop_check(ctx, hands=False)      # only waiting: use the PC as you like
         time.sleep(2.0)
         doc = _doc_text(h)
         ans = extract_answer(doc, a.prompt)

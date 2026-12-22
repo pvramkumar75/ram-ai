@@ -16,9 +16,11 @@ class ProviderError(Exception):
     pass
 
 
-async def _post_with_retry(client: httpx.AsyncClient, url: str, headers: dict, payload: dict, retries: int = 3) -> dict:
+async def _post_with_retry(client: httpx.AsyncClient, url: str, headers: dict, payload: dict, retries: int = 3, note=None) -> dict:
+    """note(text): told why it is trying again, so a slow answer can be explained on screen."""
     delay = 1.5
     last = "unknown error"
+    silent = 0              # calls that got no answer at all within the time limit
     for attempt in range(retries + 1):
         try:
             r = await client.post(url, headers=headers, json=payload)
@@ -28,6 +30,8 @@ async def _post_with_retry(client: httpx.AsyncClient, url: str, headers: dict, p
                 raise ProviderError("The AI provider says your account has no credits left (402). Top up your balance.")
             if r.status_code in (429, 500, 502, 503, 504):
                 last = f"HTTP {r.status_code}"
+                if note:
+                    note("its rate limit was reached, trying again" if r.status_code == 429 else f"it answered with an error ({r.status_code}), trying again")
                 ra = r.headers.get("retry-after")
                 await asyncio.sleep(min(float(ra), 30) if ra and ra.replace(".", "").isdigit() else delay)
                 delay *= 2
@@ -37,6 +41,12 @@ async def _post_with_retry(client: httpx.AsyncClient, url: str, headers: dict, p
             return r.json()
         except (httpx.TimeoutException, httpx.TransportError) as e:
             last = f"network error: {type(e).__name__} (is the server at {url.split('/chat')[0]} running?)"
+            if isinstance(e, httpx.ReadTimeout):
+                silent += 1
+                if silent >= 2:             # two full waits with no answer: more of the same only makes the task hang
+                    break
+            if note:
+                note("the connection failed or timed out, trying again")
             await asyncio.sleep(delay)
             delay *= 2
     raise ProviderError(f"Provider unavailable after retries ({last})")
@@ -163,14 +173,16 @@ class LLM:
             raise ProviderError(f"Sarvam model '{model}' does not support tool calling, which RAM AI needs. "
                                 "Choose deepseekv4.1-flash-1017, glm5.3, gemma4, kimi-k3.1-pro or qwen38-27b in Settings.")
         url, hdr = f"{self._base()}/chat/completions", self.headers()
-        async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=15)) as c:
+        self.notice = ""
+        note = lambda why: setattr(self, "notice", why)
+        async with httpx.AsyncClient(timeout=httpx.Timeout(150, connect=15)) as c:
             try:
-                data = await _post_with_retry(c, url, hdr, payload)
+                data = await _post_with_retry(c, url, hdr, payload, note=note)
             except ProviderError as e:
                 if "temperature" in str(e).lower() and "temperature" in payload:  # model only accepts its default
                     self._no_temperature.add(model)
                     payload.pop("temperature")
-                    data = await _post_with_retry(c, url, hdr, payload)
+                    data = await _post_with_retry(c, url, hdr, payload, note=note)
                 else:
                     raise
         u = data.get("usage") or {}

@@ -24,3 +24,17 @@ def test_bad_addressed_value_rejected():
     with pytest.raises(ValueError):
         recipient_filters("everyone", None, OWNER)
     assert recipient_filters(None, None, OWNER) == ([], None, "")
+
+
+def test_the_end_day_of_a_mail_search_is_included():
+    """20 Dec: until='yesterday' was refused, which cost the AI a whole round, and until='today' left out today's mails."""
+    import datetime as dt
+
+    from ramai.tools.outlook_com import parse_since
+
+    today = dt.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    day = dt.timedelta(days=1)
+    assert parse_since("3d", "yesterday") == (today - 2 * day, today)
+    assert parse_since("yesterday", "today") == (today - day, today + day)
+    assert parse_since("yesterday") == (today - day, today)
+    assert parse_since("2026-12-01", "2026-12-03")[1] == dt.datetime(2026, 12, 4)

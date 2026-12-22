@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "RAM AI"
-VERSION = "0.11.2"
+VERSION = "0.11.3"
 
 
 def data_dir() -> Path:
@@ -150,7 +150,16 @@ DEFAULTS: dict[str, Any] = {
     "tool_routing": True,        # send the model only the tools a task needs (faster, cheaper); off = all tools every step
     "update_check": True,        # tell me when a newer RAM AI release exists
     "dock_while_working": True,  # while a task runs, rearrange the RAM AI window (False = leave it alone)
-    "work_view": "mini",         # how: "mini" = a small window on top you can move (talk, approvals, stop); "side" = right edge panel
+    "work_view": "hide",         # how: "hide" = RAM AI minimises so only the work shows (it comes back for a question or approval);
+                                 #      "mini" = a small window on top you can move (talk, approvals, stop); "side" = right edge panel
+    "view_rev": 0,               # settings migrations already applied (see Settings)
+    "always_allow_control": True,  # a task may use the mouse and keyboard without asking first (sends, deletes and overwrites still ask)
+    "voice_name": "",            # the voice for spoken replies ("" = the most natural one this PC has)
+    "voice_approvals": True,     # approve by voice: RAM AI reads the action out and you say "confirm" (never for the button-only ones)
+    "voice_natural": True,       # allow Microsoft's online "Natural" voices (the reply text is sent to Microsoft to be spoken)
+    "show_work": True,           # do apps and mail visibly, step by step, with the mouse (False = in the background, faster)
+    "ai_pointer": True,          # show RAM AI's own see-through pointer where it is working
+    "mouse_interrupts": True,    # moving your mouse holds RAM AI's hands until you stop; Escape twice stops the task on the screen
     "mini_pos": [],              # where the small window was last left: [x, y] (screen pixels)
     "device_id": "",
     "setup_done": False,
@@ -201,6 +210,10 @@ class Settings:
                 pass
         if not self.data.get("device_id"):
             self.data["device_id"] = uuid.uuid4().hex
+        if int(self.data.get("view_rev") or 0) < 1:        # v0.11.3: RAM AI minimises while a task runs (was: a small window)
+            if self.data.get("work_view") == "mini":
+                self.data["work_view"] = "hide"
+            self.data["view_rev"] = 1
         if not self.data.get("output_dir"):
             self.data["output_dir"] = str(Path.home() / "Documents" / "RAM_AI_Output")
         self.save()

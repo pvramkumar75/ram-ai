@@ -150,6 +150,7 @@ async def test_repeating_a_send_warns_and_asks_again(app):
 
 
 async def test_declined_computer_control_is_not_done(app):
+    app.settings.set("always_allow_control", False)       # asked first; the answer is no
     app.deepseek = FakeDeepSeek([tool_call("click", {"x": 1, "y": 1}), {"role": "assistant", "content": "I stopped."}])
     app.loop = asyncio.get_running_loop()
     app.executor.locked = lambda: False

@@ -159,9 +159,10 @@ def test_a_stop_call_that_hangs_does_not_end_the_wake_phrase(monkeypatch):
     from ramai import wake
 
     monkeypatch.setattr(wake, "STOP_WAIT", 0.05)
+    monkeypatch.setattr(wake.ear, "available", lambda: False)
     calls, again = [], threading.Event()
 
-    async def session(self):
+    async def session(self, turn):
         calls.append(1)
         if len(calls) > 1:
             again.set()
@@ -187,3 +188,222 @@ def test_a_stop_call_that_hangs_does_not_end_the_wake_phrase(monkeypatch):
     assert again.wait(3)                       # listening again
     w.stop(wait=3)
     assert not w._thread.is_alive()
+
+
+async def test_a_windows_call_that_ignores_cancel_cannot_freeze_the_listener():
+    """19 Dec 22:12 to 20 Dec 08:29: the time limit cancelled the stuck call and then waited for that cancel for ten hours."""
+    import time
+
+    from ramai import wake
+
+    async def stuck():               # how the winrt package waits: the first cancel only asks Windows, the second gives up
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            await asyncio.sleep(3600)
+
+    t = time.monotonic()
+    try:
+        await wake._within(stuck(), "stop listening", 0.05)
+        raise AssertionError("no error")
+    except RuntimeError as e:
+        assert "did not answer" in str(e)
+    assert time.monotonic() - t < 3
+    assert not [x for x in asyncio.all_tasks() if x is not asyncio.current_task()]       # or asyncio.run would wait for it
+
+
+def test_a_frozen_listening_thread_is_replaced(monkeypatch):
+    import threading
+    import time
+
+    from ramai import wake
+
+    monkeypatch.setattr(wake, "GUARD_EVERY", 0.05)
+    monkeypatch.setattr(wake, "FROZEN", 0.2)
+    monkeypatch.setattr(wake.ear, "available", lambda: False)
+    release, second, turns = threading.Event(), threading.Event(), []
+
+    async def session(self, turn):
+        turns.append(turn)
+        self.running = True
+        if len(turns) == 1:
+            release.wait(10)         # a blocking Windows call: not even a time limit inside the loop can end it
+            return
+        second.set()
+        while self._mine(turn):
+            await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(wake.WakeWord, "_session", session)
+    w = WakeWord(FakeSettings(wake_word=True), lambda: None)
+    w.start()
+    assert second.wait(5) and turns == [1, 2]
+    assert any("froze" in what for _, what in w.status()["log"])
+    release.set()                    # the old one comes back: it must leave without touching the new one
+    time.sleep(0.2)
+    assert w.running and w.turn == 2
+    w.stop(wait=3)
+
+
+# ---- RAM AI's own hold on the microphone
+class FakeMic:
+    opened = closed = 0
+    script: list = []
+
+    def __init__(self):
+        FakeMic.opened += 1
+
+    def read(self):
+        return FakeMic.script.pop(0) if FakeMic.script else b"\1\0" * 800
+
+    def close(self):
+        FakeMic.closed += 1
+
+
+def own_listener(monkeypatch, heard):
+    """heard: what the recogniser makes of each stretch of sound, in order."""
+    from types import SimpleNamespace as NS
+
+    from ramai import wake
+
+    FakeMic.opened = FakeMic.closed = 0
+    FakeMic.script = []
+    woke = []
+
+    class Words:
+        rebuilt = 0
+
+        def __init__(self, *_a):
+            pass
+
+        def hear(self, _pcm):
+            return heard.pop(0) if heard else None
+
+    monkeypatch.setattr(wake.ear, "available", lambda: True)
+    monkeypatch.setattr(wake.ear, "Microphone", FakeMic)
+    monkeypatch.setattr(wake.ear, "Phrases", Words)
+    monkeypatch.setattr(wake.ear, "Segments", lambda: NS(feed=lambda d: [(d, True)] if len(d) == 2 else []))
+    monkeypatch.setattr(wake, "Mic", lambda: NS(read=lambda: (0.1, False)))
+    w = WakeWord(FakeSettings(wake_word=True, wake_phrase="hi alexa"), lambda: woke.append(1))
+    return w, woke
+
+
+def until(what, seconds=4):
+    import time
+
+    end = time.monotonic() + seconds
+    while not what() and time.monotonic() < end:
+        time.sleep(0.02)
+    return what()
+
+
+def test_the_microphone_is_opened_once_and_kept_through_hands_free(monkeypatch):
+    w, woke = own_listener(monkeypatch, [("hi alexa", 0, 0.9), ("hi alexa", 0, 0.9)])
+    w.start()
+    assert until(lambda: w.status()["listening"])
+    w.set_hands_free(True)
+    FakeMic.script.append(b"\1\0")             # speech while hands-free is on is not for the wake phrase
+    assert until(lambda: not FakeMic.script) and not w.status()["listening"] and not woke
+    w.set_hands_free(False)
+    FakeMic.script.append(b"\1\0")
+    assert until(lambda: woke) and FakeMic.opened == 1 and FakeMic.closed == 0
+    w.stop(wait=3)
+    assert FakeMic.closed == 1
+
+
+def test_a_closed_window_cannot_keep_the_wake_phrase_off(monkeypatch):
+    """The window said 'hands-free is on' and was then closed: nobody ever said it was off again."""
+    from ramai import wake
+
+    monkeypatch.setattr(wake, "LEASE", 0.2)
+    w = WakeWord(FakeSettings(wake_word=True), lambda: None)
+    w.set_hands_free(True)
+    assert w.hands_free
+    assert until(lambda: not w.hands_free, 1)
+
+
+def test_unsure_hearings_need_a_second_try_and_lookalikes_never_count(monkeypatch):
+    w, woke = own_listener(monkeypatch, [("relax", 0, 0.95), ("alexa", 2, 0.6), ("alexa", 2, 0.5)])
+    w.start()
+    for n in range(3):
+        FakeMic.script.append(b"\1\0")
+        assert until(lambda: not FakeMic.script)
+        assert until(lambda: len(w.heard) == n + 1) and bool(woke) == (n == 2)
+    assert [h["result"] for h in w.heard] == ["other", "unclear", "woke"]
+    w.stop(wait=3)
+
+
+def test_a_stuck_sound_service_is_said_and_not_hammered(monkeypatch):
+    """20 Dec: Windows' sound service hung. Every further try to open the microphone only hung as well."""
+    import threading
+
+    from ramai import wake
+
+    w, _woke = own_listener(monkeypatch, [])
+    monkeypatch.setattr(wake, "GUARD_EVERY", 0.05)
+    monkeypatch.setattr(wake, "FROZEN", 0.2)
+    free, tries = threading.Event(), []
+
+    class Hangs(FakeMic):
+        def __init__(self):
+            tries.append(1)
+            free.wait(10)
+
+    monkeypatch.setattr(wake.ear, "Microphone", Hangs)
+    w.start()
+    assert until(lambda: w.status()["stuck"])
+    import time
+    time.sleep(0.6)
+    assert len(tries) == 1 and "Restart Windows sound" in w.error
+    free.set()                                 # the service is back: the same call ends and listening goes on by itself
+    assert until(lambda: w.status()["listening"]) and not w.error and len(tries) == 1
+    w.stop(wait=3)
+
+
+def test_speech_is_cut_out_of_a_humming_room():
+    import math
+    import random
+    from array import array
+
+    from ramai.ear import RATE, Segments, louder
+
+    rnd = random.Random(1)
+    hum = [rnd.gauss(0, 80) for _ in range(RATE * 6)]
+    for i in range(RATE * 4, RATE * 4 + RATE * 7 // 10):          # 0.7 s of "speech" after 4 s of room
+        hum[i] += 1500 * math.sin(i / 8)
+    pcm = array("h", [int(x) for x in hum]).tobytes()
+    seg, out = Segments(), []
+    for i in range(0, len(pcm), 1600):
+        out += list(seg.feed(pcm[i:i + 1600]))
+    assert len(out) == 1 and out[0][1] and 1.0 < len(out[0][0]) / 2 / RATE < 1.9
+    assert max(map(abs, array("h", louder(array("h", [100, -200, 150] * 400).tobytes())))) >= 11000
+
+
+def test_microphone_errors_are_said_in_plain_words():
+    from comtypes import COMError
+
+    from ramai.wake import STUCK, _explain
+
+    said = {c: _explain(COMError(c - 2**32, "x", (None, None, None, 0, None))) for c in (0x800706CC, 0x80070490, 0x80070005, 0x8889000A)}
+    assert said[0x800706CC] == STUCK and "No microphone" in said[0x80070490]
+    assert "blocked" in said[0x80070005] and "Another program" in said[0x8889000A]
+
+
+def test_a_refused_call_rebuilds_the_recogniser_and_keeps_the_microphone(monkeypatch):
+    """20 Dec, 09:10: Windows' recogniser refused one call ('Member not found'); the whole listener stopped and the microphone was reopened."""
+    from ramai import ear
+
+    built, calls = [], []
+
+    class Flaky(ear.Phrases):
+        def __init__(self, phrases, others):
+            built.append(1)
+            self.phrases, self.others, self.rebuilt = phrases, others, 0
+
+        def _hear(self, pcm, limit):
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("Member not found")
+            return ("hi alexa", 0, 0.9)
+
+    p = Flaky(["hi alexa"], [])
+    assert p.hear(b"\0\0") == ("hi alexa", 0, 0.9) and len(built) == 2 and p.rebuilt == 1

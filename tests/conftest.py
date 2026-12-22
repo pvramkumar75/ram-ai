@@ -21,6 +21,7 @@ def app(home, tmp_path):
     from ramai.app import App
 
     a = App(indicator=False)
+    a.takeover.arm = a.takeover.mark      # tests must not react to someone really using this PC
     out = tmp_path / "out"
     out.mkdir()
     a.settings.set("output_dir", str(out))

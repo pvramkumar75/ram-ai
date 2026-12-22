@@ -6,15 +6,17 @@
 <title>RAM AI</title>
 <meta name="description" content="RAM AI, a desktop agent that works in your Windows apps and asks before it sends, deletes or overwrites.">
 <script>try { var t = localStorage.getItem("ramai-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}</script>
-<link rel="stylesheet" href="style.css?v=25">
+<link rel="stylesheet" href="style.css?v=27">
 </head>
 <body>
 <div id="mini" hidden>
   <button id="mini-top" type="button" class="ghost" title="Open the full RAM AI window"><span class="spin" aria-hidden="true"></span><span id="mini-text" role="status">Working</span><svg class="i" aria-hidden="true"><use href="icons.svg#chevron-down"/></svg></button>
+  <div id="mini-voice" class="vchip" role="status" hidden></div>
   <div id="mini-ap" hidden></div>
   <div id="mini-row">
     <button id="mini-mic" type="button" title="Hold to talk to RAM AI (or hold Ctrl+M); let go to send" aria-label="Hold to talk"><svg class="i" aria-hidden="true"><use href="icons.svg#mic"/></svg><span>Talk</span></button>
     <button id="mini-hold" type="button" class="ghost" title="Pause the agent so you can use the screen yourself (Ctrl+Alt+P)"><svg class="i" aria-hidden="true"><use href="icons.svg#hand"/></svg><span>Pause</span></button>
+    <button id="mini-mute" type="button" class="ghost" hidden title="Mute RAM AI's voice. It keeps listening to you (Ctrl+Alt+M)"><svg class="i" aria-hidden="true"><use href="icons.svg#volume-2"/></svg><span>Mute</span></button>
     <button id="mini-stop" type="button" class="danger" title="Stop (Ctrl+Alt+Q)"><svg class="i" aria-hidden="true"><use href="icons.svg#octagon-x"/></svg><span>Stop</span></button>
   </div>
 </div>
@@ -27,7 +29,7 @@
     <button id="tab-hist" class="tab" title="History" aria-label="History"><svg class="i" aria-hidden="true"><use href="icons.svg#history"/></svg><span>History</span></button>
     <button id="tab-set" class="tab" title="Settings" aria-label="Settings"><svg class="i" aria-hidden="true"><use href="icons.svg#settings"/></svg><span>Settings</span></button>
   </nav>
-  <div id="recent-wrap"><div class="side-lab">Recent</div><div id="recent"></div></div>
+  <div id="recent-wrap"><button id="recentbtn" type="button" class="side-toggle" aria-expanded="false" aria-controls="recent" title="Show or hide your recent tasks"><svg class="i" aria-hidden="true"><use href="icons.svg#history"/></svg><span>Recent</span><span id="recent-n" class="rn" hidden></span><svg class="i chev" aria-hidden="true"><use href="icons.svg#chevron-down"/></svg></button><div id="recent" hidden></div></div>
   <span id="ver" class="ver" title="RAM AI version (update: ramai update)"></span>
 </aside>
 
@@ -44,7 +46,7 @@
       <button id="takectl" class="ghost" title="Pause the agent so you can fix something on the screen yourself (Ctrl+Alt+P). It continues when you press Resume."><svg class="i" aria-hidden="true"><use href="icons.svg#hand"/></svg>Take control</button>
       <button id="tomini" class="ghost" type="button" hidden title="Make RAM AI a small window so you can watch the app it works in"><svg class="i" aria-hidden="true"><use href="icons.svg#monitor"/></svg>Small window</button>
       <button id="stop" class="danger" title="Emergency stop (Ctrl+Alt+Q)"><svg class="i" aria-hidden="true"><use href="icons.svg#octagon-x"/></svg>Stop</button>
-      <button id="pcbtn" class="ghost" type="button" aria-expanded="true" title="Show or hide the computer panel"><span id="devdot" class="sdot"></span><span id="pcname">This PC</span></button>
+      <button id="pcbtn" class="ghost" type="button" aria-expanded="false" aria-controls="screen-pane" title="Live view: the computer, the AI model, the live screen and recent windows. Click to show or hide"><svg class="i" aria-hidden="true"><use href="icons.svg#monitor"/></svg><span>Live view</span><span id="devdot" class="sdot"></span><span id="pcname" class="pcname">This PC</span></button>
     </div>
     <div id="timeline">
       <div id="ap-misc"></div>
@@ -60,7 +62,7 @@
       </div>
     </div>
     <div id="tkbar" class="tkbar" hidden><span class="tki"><svg class="i" aria-hidden="true"><use href="icons.svg#hand"/></svg></span><span id="tkmsg"></span><span class="spacer"></span><button id="tkresume">Resume now</button></div>
-    <div id="hfbar" class="tkbar" hidden><span class="tki"><svg class="i" aria-hidden="true"><use href="icons.svg#mic"/></svg></span><span id="hfmsg" role="status"></span><span class="spacer"></span><button id="hfhush" type="button" class="ghost" hidden title="Stop talking (Esc)">Quiet</button><label class="tog"><input type="checkbox" id="hfsay" checked> Speak replies</label></div>
+    <div id="hfbar" class="tkbar" hidden><span class="tki"><svg class="i" aria-hidden="true"><use href="icons.svg#mic"/></svg></span><span id="hfstate" class="vchip" hidden></span><span id="hfmsg" role="status"></span><span class="spacer"></span><button id="hfhush" type="button" class="ghost" hidden title="Stop talking (Esc)">Quiet</button><button id="hfmute" type="button" class="ghost" aria-pressed="false" title="Mute RAM AI's voice. It keeps listening to you (Ctrl+Alt+M)"><svg class="i" aria-hidden="true"><use href="icons.svg#volume-2"/></svg><span>Mute</span></button></div>
     <form id="form">
       <div id="steerbar" hidden><span id="steer-text"></span><button type="button" id="steer-sw" class="ghost"></button></div>
       <label class="sr" for="instr">Your task for RAM AI</label>
@@ -69,6 +71,7 @@
         <button type="button" id="mode" class="ghost" aria-haspopup="true" aria-expanded="false" aria-controls="mode-menu"><svg class="i" aria-hidden="true"><use href="icons.svg#shield-check"/></svg><span id="mode-name"></span><svg class="i" aria-hidden="true"><use href="icons.svg#chevron-down"/></svg></button>
         <button type="button" id="folders" class="ghost" title="Which folders RAM AI may read or change"><svg class="i" aria-hidden="true"><use href="icons.svg#folder-open"/></svg><span>Folder access</span></button>
         <span class="spacer"></span>
+        <button type="button" id="wakechip" class="ghost" hidden aria-live="polite"></button>
         <button type="button" id="hf" class="ghost" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="icons.svg#mic"/></svg><span>Hands-free</span></button>
         <button type="button" id="mic" title="HOLD to speak your task (or hold Ctrl+M); let go to send" aria-label="Hold to speak"><svg class="i" aria-hidden="true"><use href="icons.svg#mic"/></svg></button>
         <button type="submit" id="send"><svg class="i" aria-hidden="true"><use href="icons.svg#send-horizontal"/></svg>Send</button>
@@ -156,7 +159,7 @@
 </div></div>
 
 <div id="toast"></div>
-<script src="voicelogic.js?v=2"></script>
-<script src="app.js?v=37"></script>
+<script src="voicelogic.js?v=3"></script>
+<script src="app.js?v=41"></script>
 </body>
 </html>

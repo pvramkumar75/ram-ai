@@ -89,7 +89,10 @@ def prefer_for(app, name: str) -> str | None:
     return None
 
 
-def launch(app, name: str, prefer_web: bool = False, wait: float = 12.0) -> dict:
+def launch(app, name: str, prefer_web: bool = False, wait: float = 12.0, ctx=None) -> dict:
+    """ctx: the task, when the user may watch it being opened with the mouse (show.py)."""
+    from .. import show
+
     key = name.lower().strip()
     hint = next((v for k, v in TITLE_HINT.items() if k in key), key)
     if "whatsapp" in key and not prefer_web:
@@ -99,6 +102,9 @@ def launch(app, name: str, prefer_web: bool = False, wait: float = 12.0) -> dict
     else:
         h = uia.find_window(hint)  # browser windows are excluded, so a web tab never counts as "the app"
     if h and not prefer_web:
+        if ctx is not None and show.on(ctx) and (own := app.start_apps.find(name, prefer_for(app, name))):
+            if show.open_app(ctx, own[0]["Name"], own[0]["AppID"], h):
+                uia.wait_for(lambda: user32_front() == h, 1.2, 0.05)
         uia.focus_window(h)
         return {"status": "focused_existing", "window": dict(uia.windows()).get(h, "")}
     if not prefer_web:
@@ -106,7 +112,8 @@ def launch(app, name: str, prefer_web: bool = False, wait: float = 12.0) -> dict
         if found:
             a = found[0]
             before = {x for x, _ in uia.windows()}
-            subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{a['AppID']}"], creationflags=0x08000000)
+            if not (ctx is not None and show.open_app(ctx, a["Name"], a["AppID"])):
+                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{a['AppID']}"], creationflags=0x08000000)
             win = uia.wait_for(lambda: uia.find_window(hint) or next((x for x, t in uia.windows() if x not in before and t and not uia.is_browser_title(t)), None), wait, 0.15)
             if win:
                 uia.focus_window(win)
@@ -118,6 +125,10 @@ def launch(app, name: str, prefer_web: bool = False, wait: float = 12.0) -> dict
         raise PolicyError(f"'{name}' is not installed and has no known web version. Similar installed apps: {close}")
     subprocess.Popen(["cmd", "/c", "start", "", "msedge", url], creationflags=0x08000000)
     return {"status": "opened_web_app", "url": url, "note": "Desktop app not installed (or web requested); opened the web version in Edge."}
+
+
+def user32_front() -> int:
+    return uia.user32.GetForegroundWindow()
 
 
 # ------------------------------------------------------------------ tools
@@ -150,13 +161,17 @@ class UiTypeArgs(Args):
 
 
 def t_launch(a: LaunchArgs, ctx):
-    return launch(ctx.app, a.name, a.prefer_web)
+    return launch(ctx.app, a.name, a.prefer_web, ctx=ctx)
 
 
 def t_focus(a: FocusArgs, ctx):
     h = uia.find_window(a.title_contains)
     if not h:
-        raise PolicyError(f"No visible window containing '{a.title_contains}'")
+        from .computer import is_excluded
+
+        open_ = [t[:60] for _h, t in uia.windows() if not is_excluded(ctx.app, t)][:12]
+        raise PolicyError(f"No visible window containing '{a.title_contains}'. Open windows now: {' | '.join(open_) or 'none'}. "
+                          "Use one of these names, or launch_app to open the app.")
     uia.focus_window(h)
     _unblock(h, ctx)
     return {"focused": dict(uia.windows()).get(h)}
@@ -279,9 +294,11 @@ def _work_rect(ctx):
 
 def t_read_text(a: ReadTextArgs, ctx):
     from .. import ocr
+    from ..look import not_ours, points_valid
 
     h, l, t, r, b = _work_rect(ctx)
-    lines = sorted(ocr.read_region(l, t, r, b, scale=1.5), key=lambda x: (x.y // 12, x.x))
+    lines = sorted(not_ours(ocr.read_region(l, t, r, b, scale=1.5)), key=lambda x: (x.y // 12, x.x))
+    points_valid(ctx)
     if a.contains:
         lines = ocr.find_text(lines, a.contains)
     return {"window": uia.window_title(h), "lines": [x.as_dict() for x in lines[:300]],
@@ -289,14 +306,13 @@ def t_read_text(a: ReadTextArgs, ctx):
 
 
 def t_click_text(a: ClickTextArgs, ctx):
-    import pyautogui
-
     from .. import ocr
+    from ..look import not_ours
     from .computer import _stop_check
 
     _stop_check(ctx)
     h, l, t, r, b = _work_rect(ctx)
-    lines = sorted(ocr.read_region(l, t, r, b, scale=2.0), key=lambda x: (x.y // 12, x.x))
+    lines = sorted(not_ours(ocr.read_region(l, t, r, b, scale=2.0)), key=lambda x: (x.y // 12, x.x))
     want = ocr.norm(a.text)
     hits = [x for x in lines if ocr.norm(x.text) == want] if a.exact else ocr.find_text(lines, a.text)
     if not hits and a.exact:  # also accept a line that starts with the label (e.g. "Send" + icon noise)
@@ -305,8 +321,8 @@ def t_click_text(a: ClickTextArgs, ctx):
         seen = [x.text for x in lines if want[:3] in ocr.norm(x.text)][:10]
         raise PolicyError(f"Text '{a.text}' not found on screen (found {len(hits)} matches). Similar text: {seen}")
     hit = hits[a.occurrence - 1]
-    pyautogui.click(hit.cx, hit.cy, clicks=2 if a.double else 1)
-    return {"clicked": hit.text, "at": [hit.cx, hit.cy], "matches": len(hits), "window": uia.window_title(h)}
+    out = ctx.app.pointer.press(hit.cx, hit.cy, a.double, label=hit.text, before=lambda: _stop_check(ctx))
+    return {"clicked": hit.text, **out, "at": [hit.cx, hit.cy], "matches": len(hits), "window": uia.window_title(h)}
 
 
 SEND_WORDS = {"send", "send now", "send message", "post", "reply all", "submit", "pay", "pay now", "place order", "confirm payment"}

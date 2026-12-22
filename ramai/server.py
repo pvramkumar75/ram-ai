@@ -322,9 +322,30 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
         app.wake.set_hands_free(bool(body.get("on")))
         return app.wake.status()
 
+    @api.get("/api/voice/state")
+    async def voice_state():
+        """Polled by the window while voice is on: Ctrl+Alt+M changes the mute from outside it."""
+        return app.voice_state()
+
+    @api.post("/api/voice/mute")
+    async def voice_mute(body: dict = Body(...)):
+        app.set_muted(bool(body.get("muted")))
+        return app.voice_state()
+
     @api.get("/api/voice/wake")
     async def voice_wake():
         return app.wake.status()
+
+    @api.post("/api/voice/restart_sound")
+    async def voice_restart_sound():
+        """The user pressed the button: Windows asks them for permission (administrator), then restarts its sound service."""
+        import ctypes
+
+        r = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe",
+                                                "-NoProfile -WindowStyle Hidden -Command \"Stop-Process -Name audiodg -Force -ErrorAction SilentlyContinue; "
+                                                "Restart-Service Audiosrv -Force\"", None, 0)
+        app.db.audit(None, app.device_name, "sound_service_restart", None, {"started": r > 32})
+        return {"started": r > 32}
 
     @api.post("/api/view")
     async def work_view(body: dict = Body(...)):
@@ -574,12 +595,20 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
 
     @api.get("/api/approvals")
     async def approvals():
-        return app.approvals.pending()
+        return [dict(a, voice=app.approvals.voice_allowed(a)) for a in app.approvals.pending()]      # voice: may a spoken confirm decide it
+
+    @api.post("/api/approvals/{aid}/voice_ask")
+    async def approval_voice_ask(aid: str):
+        """The window read this action out and asked the user to say "confirm". Decides nothing."""
+        return {"asked": app.approvals.voice_ask(aid)}
 
     @api.post("/api/approvals/{aid}")
     async def decide(aid: str, body: dict = Body(...)):
         try:
-            r = app.approvals.decide(aid, str(body.get("decision")), body.get("answer"), str(body.get("scope", "once")))
+            if body.get("via") == "voice":
+                r = app.approvals.decide_by_voice(aid, str(body.get("decision")), body.get("answer"))
+            else:
+                r = app.approvals.decide(aid, str(body.get("decision")), body.get("answer"), str(body.get("scope", "once")))
         except ValueError as e:
             err(e, 409)
         return {"status": r["status"]}

@@ -90,9 +90,12 @@ def _need_fresh(app, monitor: int):
     return st
 
 
-def _stop_check(ctx):
+def _stop_check(ctx, hands: bool = True):
     if ctx.stopped():
         raise PolicyError("Stopped by user")
+    tk = getattr(ctx.app, "takeover", None)
+    if hands and tk is not None:
+        tk.hold(ctx)             # your hand on the mouse comes first, even in the middle of typing
     tracker = getattr(ctx.app, "work", None)
     if tracker is not None:
         from .. import uia
@@ -186,7 +189,9 @@ class ScrollArgs(Args):
 
 
 class WaitArgs(Args):
-    seconds: float = Field(ge=0, le=120)
+    seconds: float = Field(ge=0, le=120, description="The LONGEST to wait. While working on screen it ends as soon as the window has changed and is at rest.")
+    until_text: str | None = Field(None, max_length=100, description="End as soon as this text is visible, e.g. 'Order summary'")
+    exact: bool = Field(False, description="Wait the full time, e.g. the user said 'wait 10 seconds'")
 
 
 class OpenAppArgs(Args):
@@ -213,7 +218,7 @@ class UiClickArgs(Args):
 
 # ------------------------------------------------------------------ implementations
 def t_screenshot(a: ScreenshotArgs, ctx):
-    _stop_check(ctx)  # never screenshot RAM AI's own window instead of the work window
+    _stop_check(ctx, hands=False)  # never screenshot RAM AI's own window instead of the work window
     png, info = grab(a.monitor)
     app = ctx.app
     app.screen_state = {**info, "time": time.time()}
@@ -260,8 +265,6 @@ def t_move(a: MoveArgs, ctx):
 
 
 def t_click(a: ClickArgs, ctx):
-    import pyautogui
-
     _stop_check(ctx)
     ex = is_excluded(ctx.app)
     if ex:
@@ -270,10 +273,8 @@ def t_click(a: ClickArgs, ctx):
     dock = getattr(ctx.app, "dock", None)
     if dock:
         dock.clear_point(X, Y)   # RAM AI's small window must not catch a click meant for the app underneath
-    pyautogui.moveTo(X, Y, duration=0.2)
-    _stop_check(ctx)
-    pyautogui.click(X, Y, clicks=2 if a.double else 1, button=a.button)
-    return {"clicked": [X, Y], "button": a.button, "double": a.double, "foreground_window": foreground_title()}
+    out = ctx.app.pointer.press(X, Y, a.double, a.button, before=lambda: _stop_check(ctx))
+    return {"clicked": [X, Y], "button": a.button, "double": a.double, **out, "foreground_window": foreground_title()}
 
 
 CHAT_TITLES = ("whatsapp", "teams", "telegram", "slack", "signal", "messenger", "discord", "skype", "message (html)", "message (plain text)")
@@ -299,6 +300,7 @@ def t_type(a: TypeArgs, ctx):
     ex = is_excluded(ctx.app)
     if ex:
         raise PolicyError(f"Foreground window matches excluded app '{ex}'; refusing to type")
+    ctx.app.pointer.say("Typing")
     if "\n" in a.text and in_chat_app():  # a newline would SEND in chat apps: use Shift+Enter line breaks
         from .whatsapp import type_lines
 
@@ -333,15 +335,20 @@ def t_scroll(a: ScrollArgs, ctx):
     from .scroll import wheel
 
     _stop_check(ctx)
+    ctx.app.pointer.wheel_home()
     wheel(a.amount, horizontal=a.horizontal, stop=ctx.stopped)   # real wheel notches (pyautogui sent 1/120 of a notch per unit)
     return {"scrolled_notches": a.amount, "horizontal": a.horizontal,
             "tip": "To look for something, use scroll_to_text instead of repeated scroll + screenshot."}
 
 
 def t_wait(a: WaitArgs, ctx):
+    if not a.exact and ctx.scratch.get("screen") and (a.until_text or a.seconds <= 20):
+        from .. import look
+
+        return look.wait(ctx, a.seconds, a.until_text)
     end = time.time() + a.seconds
     while time.time() < end:
-        _stop_check(ctx)
+        _stop_check(ctx, hands=False)
         time.sleep(0.1)
     return {"waited": a.seconds}
 
@@ -353,15 +360,17 @@ def t_open_app(a: OpenAppArgs, ctx):
 
 
 def t_open_url(a: OpenUrlArgs, ctx):
+    from .. import show
     from .apps import app_for_url, launch
 
     name = None if a.in_browser else app_for_url(a.url)
     if name and getattr(ctx.app, "start_apps", None) and ctx.app.start_apps.has(name):
-        res = launch(ctx.app, name)   # the installed desktop app comes first, like 'open Grok'
+        res = launch(ctx.app, name, ctx=ctx)   # the installed desktop app comes first, like 'open Grok'
         return {**res, "note": f"{name} is installed as a desktop app, so it was opened instead of {a.url}. "
                                "Pass in_browser=true only if the user wants the website."}
+    show.point_at_browser(ctx, a.url)
     subprocess.Popen(["cmd", "/c", "start", "", "msedge", a.url], creationflags=0x08000000)
-    time.sleep(1.5)
+    time.sleep(0.2 if ctx.scratch.get("looking") else 1.5)      # the engine watches the page load
     return {"opened": a.url}
 
 
@@ -446,5 +455,5 @@ def register(reg: Registry) -> None:
     reg.register(Tool("hotkey", "Press a keyboard shortcut, e.g. ['ctrl','s'].", HotkeyArgs, t_hotkey,
                       _hotkey_risk, 10, control=True, check=_check_hotkey))
     reg.register(Tool("scroll", "Scroll the window under the pointer.", ScrollArgs, t_scroll, R.LOW, 10, control=True))
-    reg.register(Tool("wait", "Wait for the UI to update (up to 120 s).", WaitArgs, t_wait, R.READ, 125))
+    reg.register(Tool("wait", "Wait for the app to finish something (loading, an answer, a progress bar), at most `seconds`. NOT needed after click, type, hotkey, open_url...: they already wait for the screen to settle.", WaitArgs, t_wait, R.READ, 125))
     reg.register(Tool("open_url", "Open a specific web page (http/https) in Edge. For 'open <app/service>' use launch_app instead; a service home page (grok.com, chatgpt.com...) opens its installed desktop app.", OpenUrlArgs, t_open_url, R.LOW, 30))

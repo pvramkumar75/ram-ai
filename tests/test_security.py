@@ -231,6 +231,7 @@ async def test_control_requires_session_approval(app):
     from ramai.engine import ToolContext
     from ramai.tools.computer import grab
 
+    app.settings.set("always_allow_control", False)      # the user chose to be asked
     ctx = ToolContext(app, "t", "d")
     app.loop = asyncio.get_running_loop()
     await app.executor.execute(ctx, "screenshot", "{}")
@@ -240,6 +241,24 @@ async def test_control_requires_session_approval(app):
     app.approvals.decide(ap[0]["id"], "reject")
     out, ok = await task
     assert not ok and "declined" in out
+
+
+@pytest.mark.asyncio
+async def test_mouse_and_keyboard_are_allowed_without_asking_by_default(app, monkeypatch):
+    from ramai.engine import ToolContext
+
+    assert app.settings.get("always_allow_control") is True
+    ran = []
+    tool = app.registry.get("mouse_move")
+    monkeypatch.setattr(tool, "run", lambda args, ctx: ran.append(1) or {"ok": True})      # the real mouse stays where it is
+    ctx = ToolContext(app, "t", "d")
+    app.loop = asyncio.get_running_loop()
+    await app.executor.execute(ctx, "screenshot", "{}")
+    out, ok = await app.executor.execute(ctx, "mouse_move", json.dumps({"x": 5, "y": 5}))
+    assert ok and ran and not app.approvals.pending()
+    assert ctx.control_approved
+    rows = app.db.query("SELECT event, data FROM audit WHERE event='auto_approved'")
+    assert rows and "always allow" in rows[-1]["data"]
 
 
 # ------------------------------------------------------------ outlook duplicate-send protection

@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ..policy import BLOCKED_FILE, PolicyError
+from ..show import FIRST_MAILS
 
 PR_SMTP = "http://schemas.microsoft.com/mapi/proptag/0x39FE001E"
 PR_SENDER_SMTP = "http://schemas.microsoft.com/mapi/proptag/0x5D01001F"
@@ -215,11 +216,13 @@ def search(query: str, folder: str = "inbox", top: int = 10, body: bool = False,
     return out[:top]
 
 
-def read(entry_id: str, max_chars: int) -> dict:
+def read(entry_id: str, max_chars: int, view=None) -> dict:
     if not is_trusted():
-        return read_many([entry_id], max_chars)[0]
+        return read_many([entry_id], max_chars, view)[0]
     with com() as ol:
         m = ol.GetNamespace("MAPI").GetItemFromID(entry_id)
+        if view:
+            _show_mail(ol, m, view)
         return {"id": entry_id, "subject": m.Subject, "from": m.SenderName, "from_email": _sender_smtp(m),
                 "to": [{"name": r.Name, "email": _smtp_of_recipient(r)} for r in m.Recipients][:30],
                 "received": local_time(getattr(m, "ReceivedTime", "")), "body": (m.Body or "")[:max_chars],
@@ -372,7 +375,13 @@ def parse_since(since: str, until: str | None = None):
         start = _dt.datetime.fromisoformat(s)
     if until:
         u = until.strip().lower()
-        end = today if u == "today" else _dt.datetime.fromisoformat(u) + (_dt.timedelta(days=1) if len(u) == 10 else _dt.timedelta())
+        day = _dt.timedelta(days=1)                  # the end day itself counts
+        if u in ("today", "now"):
+            end = today + day
+        elif u == "yesterday":
+            end = today
+        else:
+            end = _dt.datetime.fromisoformat(u) + (day if len(u) == 10 else _dt.timedelta())
     return start, end
 
 
@@ -518,28 +527,100 @@ def list_messages(since: str = "today", until: str | None = None, folders: str =
     return res
 
 
-def read_many(ids: list[str], max_chars: int = 1500) -> list[dict]:
+_mail_seen: dict[str, tuple[float, int, dict]] = {}      # mails already read this way (memory only): a sent mail never changes
+MAIL_KEEP, MAIL_MAX = 3 * 3600, 400
+
+
+def _seen_before(i: str, max_chars: int) -> dict | None:
+    t, had, d = _mail_seen.get(i, (0.0, 0, {}))
+    if not d or time.time() - t > MAIL_KEEP or (had < max_chars and len(d["body"]) >= had * 0.9):
+        return None
+    return {**d, "body": d["body"] if len(d["body"]) <= max_chars else d["body"][:max_chars] + "…"}
+
+
+def _keep_mail(i: str, had: int, d: dict) -> None:
+    if d.get("from") and d.get("body") and not d["body"].startswith("("):
+        while len(_mail_seen) >= MAIL_MAX:
+            _mail_seen.pop(next(iter(_mail_seen)))
+        _mail_seen[i] = (time.time(), had, d)
+
+
+def _read_window_once(ol, ns, i: str, max_chars: int, view=None) -> dict:
+    """Opening a message window takes seconds, so read generously once and answer from memory after that."""
+    hit = _seen_before(i, max_chars)
+    if hit and not (view and view.keep):         # the one mail the user wants to see is opened again
+        return hit
+    had = max(max_chars, 4000)
+    d = _read_via_window(ol, ns, i, had, view)
+    _keep_mail(i, had, d)
+    return {**d, "body": d["body"] if len(d["body"]) <= max_chars else d["body"][:max_chars] + "…"}
+
+
+def _show_mail(ol, m, view) -> None:
+    """Open a mail only for the user to see (its text is read directly)."""
+    from .. import uia as wu
+
+    unread = bool(m.UnRead)
+    try:
+        view.point(m.Subject)
+        m.Display(False)
+        insp = ol.ActiveInspector()
+        cap = insp.Caption
+        view.opened(wu.wait_for(lambda: next((x for x, t in wu.windows() if t == cap), None), 4, 0.08))
+        view.close(insp)
+        if unread:
+            m.UnRead = True
+            m.Save()
+    except Exception:
+        pass
+
+
+BATCH_SECONDS = 60.0    # mails are read one by one (slow when each needs its window): hand back what is read after this long
+
+
+def read_many(ids: list[str], max_chars: int = 1500, view=None, budget: float = BATCH_SECONDS, stop=None) -> list[dict]:
+    """view: shows each mail on the screen while it is read (show.Mail).
+    May return fewer mails than asked for (in order): when the time budget would be passed or the task was stopped. Before this,
+    a long batch ran into the tool's time limit, everything read was lost and the reading carried on behind the next try."""
+    from ..show import FIRST_MAILS
+
     res = []
+    start = time.monotonic()
+
+    def enough() -> bool:
+        if stop and stop():
+            return True
+        spent = time.monotonic() - start
+        return bool(res) and spent + spent / len(res) > budget        # the next one would run past the limit
+
     with com() as ol:
         ns = ol.GetNamespace("MAPI")
         if not is_trusted(ol):
             for i in ids:
+                if enough():
+                    break
+                if view and view.shown >= FIRST_MAILS:
+                    view = None               # the user has seen how it goes: read the rest at full speed
                 try:
-                    res.append(_read_via_window(ol, ns, i, max_chars))
+                    res.append(_read_window_once(ol, ns, i, max_chars, view))
                 except Exception:
                     # Outlook busy (sync, another program): "RPC server unavailable" kills this connection - wait, reconnect, retry once
                     time.sleep(1.5)
                     try:
                         with com() as ol2:
                             ol, ns = ol2, ol2.GetNamespace("MAPI")
-                            res.append(_read_via_window(ol, ns, i, max_chars))
+                            res.append(_read_window_once(ol, ns, i, max_chars, view))
                     except Exception as e2:
                         res.append({"id": i, "error": f"{type(e2).__name__}: {str(e2)[:120]}",
                                     "hint": "Outlook was busy; retry this id in a few seconds with outlook_read_many."})
             return res
         for i in ids:
+            if enough():
+                break
             try:
                 m = ns.GetItemFromID(i)
+                if view and view.shown < FIRST_MAILS:
+                    _show_mail(ol, m, view)
                 d = _summary(m, "", 0)
                 try:
                     atts = [m.Attachments.Item(k).FileName for k in range(1, m.Attachments.Count + 1)][:10]
@@ -589,7 +670,7 @@ def _local_uia():
     return U, comtypes.CoCreateInstance(U.CUIAutomation._reg_clsid_, interface=U.IUIAutomation, clsctx=comtypes.CLSCTX_INPROC_SERVER)
 
 
-def _read_via_window(ol, ns, entry_id: str, max_chars: int) -> dict:
+def _read_via_window(ol, ns, entry_id: str, max_chars: int, view=None) -> dict:
     from .. import uia as wu
 
     U, ua = _local_uia()
@@ -597,12 +678,16 @@ def _read_via_window(ol, ns, entry_id: str, max_chars: int) -> dict:
     was_unread, subject, received = bool(m.UnRead), m.Subject, local_time(m.ReceivedTime)
     insp = None
     try:
+        if view:
+            view.point(subject)
         m.Display(False)
         insp = ol.ActiveInspector()
         cap = insp.Caption
         h = wu.wait_for(lambda: next((x for x, t in wu.windows() if t == cap), None), 6, 0.08)
         if not h:
             raise PolicyError("Message window did not open")
+        if view:
+            view.opened(h)
         root = ua.ElementFromHandle(h)
 
         def first(name=None, ctype=None):
@@ -641,7 +726,9 @@ def _read_via_window(ol, ns, entry_id: str, max_chars: int) -> dict:
                 "body": clean_body(body.replace("\r", "\n"), max_chars) or "(empty body)", "read_via": "Outlook message window (prompt-free)"}
     finally:
         try:
-            if insp is not None:
+            if view:
+                view.close(insp)
+            elif insp is not None:
                 insp.Close(1)  # olDiscard: nothing is changed or saved in the message
         except Exception:
             pass
