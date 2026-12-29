@@ -217,6 +217,9 @@ class Dock:
     def clear_point(self, x: int, y: int) -> None:
         """The agent is about to click at (x, y): if the small window is there, move it to the other side first, so the
         click reaches the app underneath."""
+        badge = getattr(self.app, "indicator", None)
+        if badge:
+            badge.dodge(x, y)
         h = self.ramai
         if self.view != "mini" or not h or not u32.IsWindow(h) or u32.IsIconic(h):
             return

@@ -33,6 +33,7 @@ HELP = ("RAM AI on your phone. Just type what you want done, for example:\n"
         "/status  what is running now\n"
         "/tasks  your last tasks\n"
         "/schedules  your routines: run now, pause or resume\n"
+        "/new  start a new chat (until then I remember what we were doing)\n"
         "/cancel  stop the running task(s)\n"
         "/stop  emergency stop of everything\n"
         "/screenshot  see the PC screen (if you turned it on)\n"
@@ -41,10 +42,11 @@ HELP = ("RAM AI on your phone. Just type what you want done, for example:\n"
         "If a task made files, tap 'Send me the files' under its result.\n"
         "Anything that sends, deletes or overwrites asks you here first: tap Approve or Decline.")
 MENU = [("status", "What is running now"), ("tasks", "Your last tasks"), ("schedules", "Run, pause or resume routines"),
-        ("cancel", "Stop the running task"), ("stop", "Emergency stop of everything"), ("screenshot", "See the PC screen"),
+        ("new", "Start a new chat"), ("cancel", "Stop the running task"), ("stop", "Emergency stop of everything"), ("screenshot", "See the PC screen"),
         ("help", "What I can do")]
 MAX_FILE = 45 * 1024 * 1024       # Telegram bots may send up to 50 MB
 MAX_FILES = 5
+CHAT_GAP = 6 * 3600               # a message this long after the last one starts a new chat by itself (as in chat.GAP)
 
 
 def chunks(text: str, n: int = 3900, limit: int = 3) -> list[str]:
@@ -370,11 +372,8 @@ class Telegram:
                 return
             prev = self._result_task(rt.get("message_id"))
             if prev and not text.startswith("/"):
-                row = self.app.db.one("SELECT instruction,result,error FROM tasks WHERE id=?", (prev,))
-                if row:
-                    earlier = (row["instruction"] or "").split("\n[Follow-up to an earlier task.")[0]
-                    await self._new_task(chat, f"{text}\n[Follow-up to an earlier task. Earlier request: {earlier[:800]}\n"
-                                               f"Earlier result: {(row['result'] or row['error'] or '')[:2000]}]", follow_up=True)
+                if self.app.db.one("SELECT id FROM tasks WHERE id=?", (prev,)):
+                    await self._new_task(chat, text, after=prev, follow_up=True)
                     return
         cmd = text.split()[0].lower().split("@")[0] if text.startswith("/") else ""
         app = self.app
@@ -390,6 +389,9 @@ class Telegram:
             app.orchestrator.emergency_stop()
             self.audit("telegram_emergency_stop")
             await self.send(chat, "⏹ Stopped everything.")
+        elif cmd == "/new":
+            self.save(chat_task=None)
+            await self.send(chat, "🆕 New chat. What should I do?")
         elif cmd == "/cancel":
             ids = [t for t in self.tracked if t in app.orchestrator.running] or list(app.orchestrator.running)
             n = sum(1 for t in ids if app.orchestrator.cancel(t))
@@ -402,9 +404,10 @@ class Telegram:
         elif cmd:
             await self.send(chat, "I don't know that command.\n\n" + HELP)
         else:
-            await self._new_task(chat, text)
+            last = self.cfg().get("chat_task") or [None, 0]     # [task, time]: a message soon after the last one belongs to the same chat
+            await self._new_task(chat, text, after=last[0] if time.time() - float(last[1] or 0) < CHAT_GAP else None)
 
-    async def _new_task(self, chat: int, text: str, follow_up: bool = False) -> None:
+    async def _new_task(self, chat: int, text: str, after: str | None = None, follow_up: bool = False) -> None:
         app = self.app
         if not app.configured():
             await self.send(chat, "RAM AI is not fully set up on the PC yet (it needs a device name and an AI key).")
@@ -420,8 +423,9 @@ class Telegram:
         note = ""
         if is_grant(text):    # 'authorization granted' would switch every approval off: that is only ever given on the PC
             note = "\n(Blanket authorization is not accepted from the phone: I'll ask you to approve each sensitive step here.)"
-        tid = app.orchestrator.create(text, app.device_name, allow_grant=False)
+        tid = app.orchestrator.create(text, app.device_name, allow_grant=False, after=after)
         self.follow(tid)
+        self.save(chat_task=[tid, time.time()])
         self.audit("task_from_telegram", {"instruction": text[:300]}, tid)
         await self.send(chat, ("↩ Following up on that. " if follow_up else "▶ On it. ") +
                         f"({tid[:4]}) I'll message you when it is done or when I need your OK." + note)

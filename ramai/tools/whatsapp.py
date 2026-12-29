@@ -498,10 +498,13 @@ class Desktop:
                     dock.minimized.append(moved)
                 if moved:
                     uia.focus_window(self.h)
-            # The user is busy in another window: wait (up to a minute) for a pause, then try again - instead of failing
-            # the whole task because someone was typing at that moment.
-            end = time.time() + 60
+            # The user is busy in another window: wait for a pause, then try again - instead of failing the whole task because
+            # someone was typing at that moment. Shorter than the tools' own 60 s limit, or the reason would be lost.
+            end = time.time() + 35
+            blocker = ""
             while uia.user32.GetForegroundWindow() != self.h and time.time() < end:
+                blocker = view.title_of(uia.user32.GetForegroundWindow()) or blocker
+                view.close_flyout()
                 time.sleep(1.0)
                 if not uia.user32.IsWindow(self.h):
                     raise PolicyError("WhatsApp window not found")
@@ -512,7 +515,8 @@ class Desktop:
                     uia.focus_window(self.h)
                     uia.wait_for(lambda: uia.user32.GetForegroundWindow() == self.h, 1.5, 0.05)
             if uia.user32.GetForegroundWindow() != self.h:
-                raise PolicyError("WhatsApp could not be brought to the front (another window has focus). Nothing typed. "
+                who = f"'{blocker[:60]}' keeps the front" if blocker else "another window has focus"
+                raise PolicyError(f"WhatsApp could not be brought to the front ({who}). Nothing typed. "
                                   "Please don't use the keyboard/mouse while RAM AI works in WhatsApp, then retry.")
 
     def geom(self):
@@ -852,7 +856,7 @@ class Desktop:
             if not grid:
                 return []
             kids = grid.FindAll(U.TreeScope_Children, u.CreateTrueCondition())
-            gl, gt, gr, gb = uia.rect(grid)
+            gt, gb = self.list_area()
             out = []
             for i in range(kids.Length):
                 el = kids.GetElement(i)
@@ -865,6 +869,53 @@ class Desktop:
         except Exception:
             return []
 
+    def list_area(self) -> tuple[int, int]:
+        """(top, bottom) of the part of the chat list that is really on the screen. WhatsApp reports its list as one box as
+        tall as ALL chats together (tens of thousands of pixels), so a chat far below looked 'visible': the click then
+        landed on the bottom edge of the screen - the taskbar's Search button, which opened Windows Search over WhatsApp."""
+        from .. import dock
+
+        L, T, r, b, split = self.geom()
+        top = T + 290                              # below title, search box and filter chips
+        try:
+            u, U = uia.uia(), uia.U
+            box = uia.root(self.h).FindFirst(U.TreeScope_Descendants, u.CreateAndCondition(
+                u.CreatePropertyCondition(U.UIA_ControlTypePropertyId, U.UIA_EditControlTypeId),
+                u.CreatePropertyCondition(U.UIA_NamePropertyId, "Search or start a new chat")))
+            if box:
+                l2, t2, r2, b2 = uia.rect(box)
+                if b2 > t2 > T:
+                    top = b2 + round((b2 - t2) * 1.35)       # the row of chips is about as high as the box
+        except Exception:
+            pass
+        return top, min(b, dock.work_area(self.h)[3])
+
+    def bring_into_view(self, title: str) -> bool:
+        """Ask WhatsApp itself to scroll its list to this chat: exact, and without the mouse."""
+        el = self.row_element(title)
+        try:
+            pat = el.GetCurrentPattern(uia.U.UIA_ScrollItemPatternId) if el else None
+            if pat:
+                pat.QueryInterface(uia.U.IUIAutomationScrollItemPattern).ScrollIntoView()
+                return True
+        except Exception:
+            pass
+        return False
+
+    def row_element(self, title: str):
+        """The accessibility element of the one chat with exactly this name, or None."""
+        try:
+            u, U = uia.uia(), uia.U
+            grid = uia.root(self.h).FindFirst(U.TreeScope_Descendants, u.CreateAndCondition(
+                u.CreatePropertyCondition(U.UIA_ControlTypePropertyId, U.UIA_DataGridControlTypeId),
+                u.CreatePropertyCondition(U.UIA_NamePropertyId, "Chat list")))
+            kids = grid.FindAll(U.TreeScope_Children, u.CreateTrueCondition()) if grid else None
+            hits = [el for el in (kids.GetElement(i) for i in range(kids.Length if kids else 0))
+                    if chat_key(row_title(uia.name_of(el))) == chat_key(title)]
+            return hits[0] if len(hits) == 1 else None
+        except Exception:
+            return None
+
     def exact_row(self, query: str) -> dict | None:
         """A visible chat whose name is exactly `query` ('@me (You)', '@me' and 'me' are the same) - only when it is the
         only one, so nothing is guessed."""
@@ -873,21 +924,109 @@ class Desktop:
         k = chat_key(query)
         if not k:
             return None
-        for _ in range(8):
-            rows = self.list_rows()
+        for turn in range(12):
+            rows = self.rest_rows()
             hits = [r for r in rows if chat_key(r["title"]) == k]
             if len(hits) != 1:
                 return None
             row = hits[0]
             if row["visible"]:
                 return row
-            # loaded but scrolled out of view: scroll the chat list towards it
+            # loaded but scrolled out of view: let WhatsApp bring it into view, else turn the wheel towards it
+            if turn < 2 and self.bring_into_view(row["title"]):
+                time.sleep(0.35)
+                continue
             L, T, r, b, split = self.geom()
             self.fg_guard()
+            far = row["cy"] - (T + b) // 2
             pyautogui.moveTo((L + split) // 2, (T + b) // 2)
-            pyautogui.scroll(360 if row["cy"] < (T + b) // 2 else -360)
+            pyautogui.scroll((-1 if far > 0 else 1) * 120 * max(1, min(8, abs(far) // 110)))
             time.sleep(0.35)
         return None
+
+    def rest_rows(self) -> list[dict]:
+        """list_rows() once the list has stopped gliding: it scrolls smoothly, and a position read on the way is already
+        wrong when the click lands."""
+        rows, last = [], None
+        for _ in range(10):
+            rows = self.list_rows()
+            seen = [(r["title"], r["cy"]) for r in rows]
+            if seen == last:
+                break
+            last = seen
+            time.sleep(0.12)
+        return rows
+
+    def reads_as(self, row: dict) -> bool:
+        """Is this chat's name really what the screen shows at that spot? True when nothing can be read there."""
+        from .. import ocr
+
+        try:
+            L, T, r, b, split = self.geom()
+            lines = ocr.read_region(L, row["cy"] - 34, split, row["cy"] + 14, scale=2.0)
+        except Exception:
+            return True
+        want = _norm(row["title"]).replace(" ", "")
+        texts = [t for t in (_norm(x.text).replace(" ", "") for x in lines) if len(t) >= 3]
+        return not texts or not want or any(
+            want in t or (len(t) >= 4 and t in want) or difflib.SequenceMatcher(None, want, t).ratio() >= 0.6 for t in texts)
+
+    def spot(self, row: dict, again: bool) -> dict | None:
+        """Where to click for this chat, looked up now and not from memory. None = it cannot be pointed at safely."""
+        import pyautogui
+
+        if "visible" not in row:                      # a search result, read from the picture
+            if not again:
+                return row
+            now = [r for r in self.parse_rows(self.ocr_left()) if same_name(r["title"], row["title"])]
+            return {**row, "cx": now[0]["cx"], "cy": now[0]["cy"]} if len(now) == 1 else row
+        for _ in range(3):
+            top, bottom = self.list_area()
+            if not top <= row["cy"] <= bottom:        # never point at the taskbar or at anything else outside the list
+                return None
+            pyautogui.moveTo(row["cx"], row["cy"])    # travel first, then check: the list may move meanwhile
+            now = self.exact_row(row["title"])
+            if now is None:
+                return None
+            if abs(now["cy"] - row["cy"]) <= 4 and self.reads_as(now):
+                return now
+            row = now
+        return None
+
+    def uncover(self, x: int, y: int) -> None:
+        """Nothing may lie over the spot that is clicked next."""
+        from .. import view
+
+        dock = getattr(self.app, "dock", None)
+        if dock:
+            dock.clear_point(x, y)
+        top = view.window_at(x, y)
+        if not top or top == self.h or view._pid(top) == view._pid(self.h):
+            return
+        self.full_view()
+        self.fg_guard()
+        top = view.window_at(x, y)
+        if top and top != self.h and view._pid(top) != view._pid(self.h):
+            raise PolicyError(f"The window '{view.title_of(top)[:60]}' stays on top of WhatsApp and covers the chat, so it cannot be "
+                              "clicked. Nothing typed. Ask the user to close that window.")
+
+    def open_row(self, title: str) -> bool:
+        """Open a chat of the chat list without the mouse, by its exact name, through Windows' accessibility tree."""
+        try:
+            u, U = uia.uia(), uia.U
+            row = self.row_element(title)
+            if not row:
+                return False
+            inner = row.FindAll(U.TreeScope_Descendants, u.CreateTrueCondition())
+            for el in [row] + [inner.GetElement(i) for i in range(min(inner.Length, 6))]:
+                pat = el.GetCurrentPattern(U.UIA_LegacyIAccessiblePatternId)
+                acc = pat.QueryInterface(U.IUIAutomationLegacyIAccessiblePattern) if pat else None
+                if acc and (acc.CurrentDefaultAction or "").strip():
+                    acc.DoDefaultAction()
+                    return True
+        except Exception:
+            pass
+        return False
 
     def clear_search(self):
         import pyautogui
@@ -985,14 +1124,19 @@ class Desktop:
             if len(ranked) > 1 or _norm(row["title"]) != _norm(query):
                 self.pick_note = explain(query, ranked, lambda c: c["title"])
         hdr = None
-        for attempt in range(2):  # a missed click or a slow repaint is retried once before giving up
+        for attempt in range(3):  # a missed click or a slow repaint: look again where the chat is now; last, without the mouse
             self.fg_guard()
-            pyautogui.click(row["cx"], row["cy"])
+            at = self.spot(row, again=attempt > 0) if attempt < 2 else None
+            if at:
+                self.uncover(at["cx"], at["cy"])
+                pyautogui.click(at["cx"], at["cy"])
+            elif not self.open_row(row["title"]):
+                continue
             hdr = uia.wait_for(lambda: self.header_ok(row["title"]), 4, 0.25)
             if hdr:
                 break
         if not hdr:
-            raise PolicyError(f"Clicked '{row['title']}' twice but cannot confirm that chat is open (WhatsApp shows '{self.header_seen()}'). "
+            raise PolicyError(f"Tried to open '{row['title']}' three ways but cannot confirm that chat is open (WhatsApp shows '{self.header_seen()}'). "
                               "Nothing typed. Do not work around this with manual clicks; report it to the user.")
         self.reset_search()
         return row["title"]
@@ -1204,7 +1348,7 @@ class WhatsApp:
             if ctx.stopped() or not RECOVERABLE.search(str(e)):
                 raise
             ctx.app.db.audit(ctx.task_id, ctx.device, "thought", None,
-                             {"text": "WhatsApp was not in a readable state - fixing the window and trying once more."})
+                             {"text": f"WhatsApp step failed: {str(e).split('. ')[0][:170]}. Fixing the window and trying once more."})
             self.desktop.heal()
             return fn()
 

@@ -262,7 +262,7 @@ def test_endpoints(app, monkeypatch):
 
 # ------------------------------------------------------------ v0.5: honest, never-twice, restart-proof
 def _fake_create(app, seen):
-    def create(ins, device=None, pre_approve=False, schedule=None, allow_grant=True):
+    def create(ins, device=None, pre_approve=False, schedule=None, allow_grant=True, after=None):
         seen.update(ins=ins, allow_grant=allow_grant)
         app.db.exec("INSERT INTO tasks(id,instruction,device,state,created,updated) VALUES('tsk7',?,?,?,?,?)", (ins, device, "Running", time.time(), time.time()))
         return "tsk7"
@@ -383,7 +383,7 @@ async def test_reply_to_a_result_starts_a_follow_up_with_its_context(tg, app, mo
     made = {}
     monkeypatch.setattr(app.orchestrator, "create", lambda ins, *a, **k: made.update(ins=ins, k=k) or "tskB")
     await tg.handle(msg("now send that to Ravi", reply_to=result_mid))
-    assert made["ins"].startswith("now send that to Ravi") and "What is copper today?" in made["ins"] and "Copper is 912.5" in made["ins"]
+    assert made["ins"] == "now send that to Ravi" and made["k"]["after"] == "tskA"      # the same chat: test_chat.py checks what is handed over
     assert made["k"]["allow_grant"] is False and "Following up" in tg.fake.texts()[-1]
 
 
@@ -479,3 +479,17 @@ async def test_if_telegram_refuses_the_formatting_plain_text_still_arrives(tg, a
     tg.client = httpx.AsyncClient(transport=httpx.MockTransport(picky))
     await tg.send(OWNER, "**Copper** is 912.5", rich=True)
     assert tg.fake.texts()[-1] == "Copper is 912.5"
+
+
+async def test_plain_messages_stay_in_one_chat_until_new_or_a_long_silence(tg, app, monkeypatch):
+    await paired(tg, app)
+    seen = []
+    monkeypatch.setattr(app.orchestrator, "create", lambda ins, *a, **k: seen.append(k.get("after")) or f"tsk{len(seen)}")
+    await tg.handle(msg("find the suppliers"))
+    await tg.handle(msg("open their pages"))
+    await tg.handle(msg("/new"))
+    await tg.handle(msg("what is the time"))
+    task, at = tg.cfg()["chat_task"]
+    tg.save(chat_task=[task, at - 7 * 3600])
+    await tg.handle(msg("good morning"))
+    assert seen == [None, "tsk1", None, None]

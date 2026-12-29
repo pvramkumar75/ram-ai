@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from . import look, routine, routing, show, view
+from . import chat, look, routine, routing, show, sight, typist, view
 from .takeover import INPUT_TOOLS as TAKEOVER_TOOLS, RECHECK as TAKEOVER_RECHECK
 from .core import redact
 import re
@@ -516,8 +516,6 @@ class Executor:
                 app.indicator.show(f"RAM AI is controlling {ctx.device} — Ctrl+Alt+Q stop · Ctrl+Alt+P take control")
             db.audit(ctx.task_id, ctx.device, "tool_call", name, {"risk": risk.value, "args": adict})
             looking = ctx.scratch.get("look") if name in look.PACE and (ctx.scratch.get("screen") or name == "screenshot") else None
-            if name == "screenshot" and app.vision.ready()[0]:
-                looking = None           # describe_screen does that better
             ctx.scratch["looking"] = bool(looking)
             before = await self._try_look(look.picture, ctx) if looking and look.PACE[name][1] else None
             show.caption(ctx, name)
@@ -550,6 +548,8 @@ class Executor:
             ctx.scratch["opened"] = name in show.OPENERS and show.on(ctx)
             screen, seen = (await self._try_look(look.after, ctx, name, before, looking == "read") if looking else None) or (None, {})
             db.audit(ctx.task_id, ctx.device, "tool_result", name, {"ms": ms, "result": out, **seen})
+            if looking:
+                await self._picture(ctx, name, screen, seen)
             payload = {"ok": True, "result": out}
             text = wrap_untrusted(payload) if tool.untrusted else json.dumps(payload, default=str, ensure_ascii=False)
             if len(text) > MAX_TOOL_OUTPUT:
@@ -578,6 +578,20 @@ class Executor:
             return await asyncio.wait_for(asyncio.to_thread(fn, *args), 15)
         except Exception:
             return None
+
+    async def _picture(self, ctx, name: str, screen: dict | None, seen: dict) -> None:
+        """Add what a picture shows to `screen` when its text is not enough. Never a reason for a step that worked to fail."""
+        try:
+            if not (self.app.vision.ready()[0] and self.app.screenshot_sharing):
+                return
+            why = sight.needed(ctx, name, screen, seen)
+            if why and not ctx.stopped():
+                ask = "What is on the screen now, is anything in the way, and what should be done next?"
+                screen["picture"] = await asyncio.wait_for(sight.see(ctx, f"{ask} (Asked because {why}.)", why, auto=True), 40)
+            if screen is not None and name in sight.OPENS:
+                await asyncio.wait_for(asyncio.to_thread(sight.remember, ctx), 5)
+        except Exception as e:
+            self.app.db.audit(ctx.task_id, ctx.device, "picture_failed", name, {"error": redact(str(e) or type(e).__name__)[:200]})
 
     def _set_state(self, ctx: ToolContext, state: str) -> None:
         self.app.set_task_state(ctx.task_id, state)
@@ -765,6 +779,8 @@ WINDOWS EXPERTISE:
 - SCREEN NOW: click, click_text, ui_click, type_text, ui_type, hotkey, scroll, open_url, launch_app, focus_window and wait watch the
   window until it has settled, and their result ends with [SCREEN NOW]: the visible text as "text @x,y". Decide from that. Do NOT call
   wait, screenshot, read_screen_text or list_windows afterwards just to see what happened. click(x, y) accepts those points directly.
+- STUCK? If the same kind of step failed or changed nothing twice, do not try it a third time. If SCREEN NOW has a "picture", follow what
+  it shows. Else, if describe_screen is among your tools, ask it one precise question ("what covers the page and how is it closed?").
 - CHAIN what you already know in ONE step, as several tool calls in order: click the box + type_text + hotkey enter; or open a menu +
   click the item. They run one after another; if one fails the rest is skipped. Never chain past a choice you must first see.
 - Still loading after an action: wait(seconds=10, until_text='a word you expect there') ends the moment it appears.
@@ -799,9 +815,11 @@ class Orchestrator:
         self.app.db.exec("UPDATE approvals SET status='expired' WHERE status='pending'")
 
     def create(self, instruction: str, device: str | None = None, pre_approve: bool = False, schedule: dict | None = None,  # noqa: C901
-               allow_grant: bool = True, full_access: bool = False) -> str:
+               allow_grant: bool = True, full_access: bool = False, after: str | None = None) -> str:
         """allow_grant=False: a phrase like 'authorization granted' in the text does NOT lift approvals (used for the phone and
-        the app window, where pasted text could contain it). full_access=True: the user chose 'Full access' for this task."""
+        the app window, where pasted text could contain it). full_access=True: the user chose 'Full access' for this task.
+        after=<task id>: this request continues that task's chat, so everything said and done there is remembered (words only: every
+        approval is asked again)."""
         if not schedule:
             dup = self.find_running(instruction)
             if dup:
@@ -810,8 +828,9 @@ class Orchestrator:
         tid = uuid.uuid4().hex[:10]
         device = device or self.app.device_name
         now = time.time()
-        self.app.db.exec("INSERT INTO tasks(id,instruction,device,state,created,updated) VALUES(?,?,?,?,?,?)",
-                         (tid, instruction, device, "Planning", now, now))
+        thread = (chat.thread_of(self.app.db, after) if after and not schedule else None) or tid
+        self.app.db.exec("INSERT INTO tasks(id,instruction,device,state,created,updated,thread) VALUES(?,?,?,?,?,?,?)",
+                         (tid, instruction, device, "Planning", now, now, thread))
         self.app.db.audit(tid, device, "task_created", None, {"instruction": instruction})
         granted = full_access or (allow_grant and is_grant(instruction))
         ctx = ToolContext(self.app, tid, device, approve_all=pre_approve or granted, elevated=granted,
@@ -1008,18 +1027,21 @@ class Orchestrator:
             except Exception:
                 dock = None
         lessons = getattr(app, "lessons", None)
+        earlier = [] if ctx.schedule else chat.turns(app.db, tid)     # what was said and done before in this chat
         messages: list[dict] = [{"role": "system", "content": self._system_prompt(ctx) + (show.RULES if show.on(ctx) else "") +
-                                (lessons.prompt(instruction) if lessons else "")}]
-        if not ctx.schedule:  # scheduled runs start clean: they must never copy the previous run's report
-            prev = app.db.query("SELECT instruction,result FROM tasks WHERE state='Completed' AND result IS NOT NULL "
-                                "AND instruction NOT LIKE '[Scheduled%' ORDER BY updated DESC LIMIT 4")
-            if prev:
-                hist = "\n".join(f"- Request: {r['instruction'][:300]}\n  Outcome then: {(r['result'] or '')[:600]}" for r in reversed(prev))
-                messages.append({"role": "user", "content": "BACKGROUND ONLY - recent FINISHED tasks, for context (names, files, preferences). "
+                                (typist.RULES if app.typist.on() and not ctx.schedule else "") +
+                                (chat.RULES if earlier else "") +
+                                (lessons.prompt(" ".join([instruction] + [t["instruction"][:300] for t in earlier[-1:]])) if lessons else "")}]
+        if earlier:
+            messages += chat.messages(app.db, earlier, instruction)
+        else:
+            hist = "" if ctx.schedule else chat.background(app.db, tid)   # scheduled runs start clean: they must never copy the previous run's report
+            if hist:
+                messages.append({"role": "user", "content": "BACKGROUND ONLY - recent tasks from other chats, for context (names, files, preferences). "
                                  "They are over: never reuse their outcomes as if done now. Every new request must be carried out "
                                  "again with tools.\n" + hist})
                 messages.append({"role": "assistant", "content": "Understood - background only. I will act on the new request with tools."})
-        messages.append({"role": "user", "content": instruction})
+            messages.append({"role": "user", "content": instruction})
         acted = 0          # tool calls that actually did something in THIS task
         pushed_back = False
         nudged = False
@@ -1030,6 +1052,8 @@ class Orchestrator:
                 await self._run_direct(tid, ctx, direct.group(1), direct.group(2))
                 return
             groups = routing.select(instruction) if app.settings.get("tool_routing", True) else None
+            if groups is not None:       # "now send it" rarely names the tools it needs: keep those the chat was using
+                groups |= {g for g in map(routing.group_of, chat.tools_used(app.db, earlier)) if g}
             ctx.scratch["tool_groups"] = groups     # None = every tool; the model can add more with need_tools
             app.db.audit(tid, ctx.device, "tools_selected", None, routing.summary(reg, groups, app))
             last_fail: dict[str, int] = {}
@@ -1066,7 +1090,8 @@ class Orchestrator:
                 calls = msg.get("tool_calls") or []
                 thought = (msg.get("content") or "").strip() or (msg.get("reasoning_content") or "").strip()
                 if calls and thought:
-                    app.db.audit(tid, ctx.device, "thought", None, {"text": thought[:2500], "secs": round(time.time() - (started or time.time()), 1)})
+                    app.db.audit(tid, ctx.device, "thought", None, {"text": thought[:2500], "secs": round(time.time() - (started or time.time()), 1),
+                                                                                  "say": (msg.get("content") or "").strip()[:400]})
                 if not calls:
                     final = (msg.get("content") or "").strip()
                     if not final and not nudged:  # an empty reply is never a result: ask once for the outcome in words
@@ -1078,8 +1103,14 @@ class Orchestrator:
                     if not acted and not pushed_back and (ctx.schedule or CLAIMS_DONE.search(final)):
                         # a report of actions with zero tool calls is not true: make it do the work (once)
                         pushed_back = True
-                        app.db.audit(tid, ctx.device, "thought", None, {"text": "Checking: no action was taken yet, so I'm doing the task now instead of reporting."})
+                        app.db.audit(tid, ctx.device, "thought", None, {"text": "Checking whether this needs anything done." if earlier else
+                                                                              "Checking: no action was taken yet, so I'm doing the task now instead of reporting."})
                         messages.append({"role": "assistant", "content": final})
+                        if earlier:      # a question about earlier work may well be answered without a new step
+                            messages.append({"role": "user", "content": "[RAM AI check] You have not called any tool for my newest message. If it "
+                                             "only asks about earlier work in this chat, send your answer again as it was. If it asks for "
+                                             "something to be done, that has NOT been done yet: do it now with the tools."})
+                            continue
                         messages.append({"role": "user", "content": "[RAM AI check] You have not called any tool in THIS task, so nothing has "
                                          "been done yet - your reply describes results that did not happen now. Do not reuse earlier "
                                          "results. Carry out the request now using the tools; if it needs nothing done, say plainly that "

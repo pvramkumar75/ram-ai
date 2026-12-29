@@ -173,6 +173,10 @@
     return r.slice(0, 4).some(x => DO.has(x));      // "in Outlook open the latest mail", "under the date select today"
   }
 
+  /** Short words that only make sense right after RAM AI answered: "continue", "try again", "the other one", "and the price". */
+  const FOLLOW = /^(?:(?:please|now|then|ok|okay|yes|no) )*(?:(?:continue|carry on|keep going|go on|go ahead|proceed|resume|again|once more|try (?:it |that )?again|retry|do (?:it|that) again|same again|finish it)(?: (?:it|that|please|now|with (?:it|that)))?|(?:the|that|this) (?:other|first|second|third|last|next|same) one|(?:and|also) (?:the|his|her|their|its|for|in|on) (?:\w+ ?){1,3}|i mean(?:t)? .+)$/;
+  function isFollowUp(said) { const w = words(said); return w.length > 0 && w.length <= 14 && FOLLOW.test(w.join(" ")); }
+
   /** The voice to speak with: the one you chose, else the most natural one for the language (Microsoft's "Natural" voices sound
    * like a person; the older built-in ones sound like a machine). natural=false keeps to voices installed on this PC. */
   function pickVoice(voices, o) {
@@ -193,6 +197,6 @@
     return fit.slice().sort((a, b) => rank(b) - rank(a))[0] || null;
   }
 
-  const api = { endWait, isEcho, yours, begun, isTail, isCall, norm, words, TRAIL, line, reset, humanise, pickVoice, LINES, verdict, gist, isRequest };
+  const api = { endWait, isEcho, yours, begun, isTail, isCall, norm, words, TRAIL, line, reset, humanise, pickVoice, LINES, verdict, gist, isRequest, isFollowUp };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.RamVoice = api;
 })(typeof window !== "undefined" ? window : globalThis);

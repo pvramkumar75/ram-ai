@@ -85,7 +85,7 @@ def picture(label: str = "", ripple: float | None = None, scale: float = 1.0):
     label = label if len(label) <= 40 else label[:39] + "…"
     if label:
         try:
-            font = ImageFont.truetype("segoeuisb.ttf", round(13 * k))
+            font = ImageFont.truetype("seguisb.ttf", round(13 * k))
         except OSError:
             font = ImageFont.load_default(round(13 * k))
         text_w = math.ceil(font.getlength(label))
@@ -122,12 +122,79 @@ def premultiplied(im) -> bytes:
     return Image.merge("RGBA", (b, g, r, a)).tobytes()
 
 
+def draw(hwnd, im, at: tuple[int, int]) -> None:
+    """Put a picture (with see-through parts) on the screen as this window, its top left corner at `at`."""
+    w, h = im.size
+    dc = g32.CreateCompatibleDC(None)
+    bits = ctypes.c_void_p()
+    info = _BMI(40, w, -h, 1, 32, 0, 0, 0, 0, 0, 0, 0)
+    bmp = g32.CreateDIBSection(dc, ctypes.byref(info), 0, ctypes.byref(bits), None, 0)
+    try:
+        if not bmp:
+            return
+        data = premultiplied(im)
+        ctypes.memmove(bits, data, len(data))
+        old = g32.SelectObject(dc, bmp)
+        u32.UpdateLayeredWindow(hwnd, None, ctypes.byref(wintypes.POINT(*at)), ctypes.byref(wintypes.SIZE(w, h)),
+                                dc, ctypes.byref(wintypes.POINT(0, 0)), 0, ctypes.byref(_BLEND(0, 0, 255, 1)), 2)
+        g32.SelectObject(dc, old)
+    finally:
+        if bmp:
+            g32.DeleteObject(bmp)
+        g32.DeleteDC(dc)
+
+
+def overlay(name: str, loop, made=None) -> None:
+    """Make a window that clicks pass through and screen captures leave out, and run loop(hwnd, scale, pump) on this thread.
+    pump() handles its messages and is False once the window has to close."""
+    try:
+        u32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        pass
+    inst = k32.GetModuleHandleW(None)
+    proc = WNDPROC(lambda h, m, w, l: u32.DefWindowProcW(h, m, w, l))
+    wc = _WNDCLASS(0, proc, 0, 0, inst, None, None, None, None, name)
+    u32.RegisterClassW(ctypes.byref(wc))
+    hwnd = u32.CreateWindowExW(WS_EX, name, None, 0x80000000, 0, 0, 1, 1, None, None, inst, None)
+    if not hwnd:
+        raise OSError(f"no window for {name}")
+    msg = wintypes.MSG()
+
+    def pump() -> bool:
+        while u32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+            if msg.message == WM_QUIT:
+                return False
+            u32.DispatchMessageW(ctypes.byref(msg))
+        return True
+
+    try:
+        if made:
+            made(hwnd)
+        if not u32.SetWindowDisplayAffinity(hwnd, EXCLUDE_FROM_CAPTURE):
+            raise OSError("it would be read as part of the screen")
+        loop(hwnd, max(1.0, (u32.GetDpiForSystem() or 96) / 96), pump)
+    finally:
+        u32.DestroyWindow(hwnd)
+        u32.UnregisterClassW(name, inst)
+
+
 def ease(p: float) -> float:
     p = min(1.0, max(0.0, p))
     return 1 - (1 - p) ** 3
 
 
 # ------------------------------------------------------------------ pressing without the mouse
+def on_the_screen(x: float, y: float) -> None:
+    """Refuse a point outside the screens. The mouse would silently stop at the edge and press whatever is there: usually
+    the taskbar."""
+    from .policy import PolicyError
+
+    m = u32.GetSystemMetrics
+    l, t, w, h = m(76), m(77), m(78), m(79)
+    if w > 0 and h > 0 and not (l <= x < l + w and t <= y < t + h):
+        raise PolicyError(f"The place to click ({int(x)}, {int(y)}) is outside the screen, so nothing was clicked. Scroll it into view first.")
+
+
 def press_control(x: int, y: int, wait: float = 2.5) -> str | None:
     """Press the ordinary button, link, menu item, tick box or tab at (x, y) through UI Automation, without the mouse.
     Returns its name, or None when nothing was pressed and a real click is needed."""
@@ -260,6 +327,7 @@ class Pointer:
                 return {"how": "pressed without the mouse", "control": name[:80]}
         home = tuple(pyautogui.position())
         self.tap()
+        self._clear(x, y)
         click(x, y, clicks=2 if double else 1, button=button)
         if busy and home != self.left and not self._corner(*home):
             time.sleep(0.04)
@@ -268,6 +336,13 @@ class Pointer:
             return {"how": "mouse borrowed and put back"}
         self.left = (x, y)
         return {"how": "mouse"}
+
+    def _clear(self, x: float, y: float) -> None:
+        """The listening badge is for your clicks, never for RAM AI's own."""
+        try:
+            self.app.indicator.dodge(int(x), int(y))
+        except Exception:
+            pass
 
     @staticmethod
     def _corner(x: int, y: int) -> bool:
@@ -296,7 +371,9 @@ class Pointer:
 
         def click(x=None, y=None, *a, **k):
             if isinstance(x, (int, float)) and isinstance(y, (int, float)):
+                on_the_screen(x, y)
                 self.glide(x, y, "Click", wait=self.watched())
+                self._clear(x, y)
             self.tap()
             out = raw_click(x, y, *a, **k)
             self.left = tuple(pyautogui.position())
@@ -304,6 +381,7 @@ class Pointer:
 
         def move(x=None, y=None, *a, **k):
             if isinstance(x, (int, float)) and isinstance(y, (int, float)):
+                on_the_screen(x, y)
                 self.glide(x, y, wait=False)
             out = raw_move(x, y, *a, **k)
             self.left = tuple(pyautogui.position())
@@ -326,7 +404,7 @@ class Pointer:
 
     def _run(self) -> None:
         try:
-            self._window()
+            overlay("RamAiPointer", self._loop, self._made)
         except Exception:
             self.enabled = False         # a drawing problem must never stop a task
         finally:
@@ -337,41 +415,17 @@ class Pointer:
                 except queue.Empty:
                     break
 
-    def _window(self) -> None:
-        try:
-            u32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
-        except Exception:
-            pass
-        inst = k32.GetModuleHandleW(None)
-        proc = WNDPROC(lambda h, m, w, l: u32.DefWindowProcW(h, m, w, l))
-        wc = _WNDCLASS(0, proc, 0, 0, inst, None, None, None, None, "RamAiPointer")
-        u32.RegisterClassW(ctypes.byref(wc))
-        hwnd = u32.CreateWindowExW(WS_EX, "RamAiPointer", None, 0x80000000, 0, 0, 1, 1, None, None, inst, None)
-        if not hwnd:
-            raise OSError("no pointer window")
+    def _made(self, hwnd) -> None:
         self.hwnd = hwnd
-        try:
-            self.hidden_from_capture = bool(u32.SetWindowDisplayAffinity(hwnd, EXCLUDE_FROM_CAPTURE))
-            if not self.hidden_from_capture:
-                raise OSError("the pointer would be read as part of the screen")
-            scale = max(1.0, (u32.GetDpiForSystem() or 96) / 96)
-            self._loop(hwnd, scale)
-        finally:
-            u32.DestroyWindow(hwnd)
-            u32.UnregisterClassW("RamAiPointer", inst)
 
-    def _loop(self, hwnd, scale) -> None:
+    def _loop(self, hwnd, scale, pump) -> None:
+        self.hidden_from_capture = True          # overlay() made sure of it
         hot = round(HOT * scale)
         pos, label, tapped, shown, last = None, "", None, False, time.monotonic()
         src = dst = None
         t0, took, waiter = 0.0, GLIDE, None
         drawn = None
-        msg = wintypes.MSG()
-        while True:
-            while u32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
-                if msg.message == WM_QUIT:
-                    return
-                u32.DispatchMessageW(ctypes.byref(msg))
+        while pump():
             moving = dst is not None or tapped is not None
             try:
                 cmd, done = self.q.get(timeout=0.008 if moving else 0.25)
@@ -412,7 +466,7 @@ class Pointer:
                         step = tapped = None
                 want = (label, None if step is None else round(step * 12))
                 if want != drawn:
-                    self._draw(hwnd, picture(label, None if step is None else step, scale), pos, hot)
+                    draw(hwnd, picture(label, None if step is None else step, scale), (pos[0] - hot, pos[1] - hot))
                     drawn = want
                 else:
                     u32.SetWindowPos(hwnd, None, pos[0] - hot, pos[1] - hot, 0, 0, 0x0001 | 0x0004 | 0x0010)
@@ -428,24 +482,3 @@ class Pointer:
                 u32.ShowWindow(hwnd, 0)
                 pos = drawn = None
                 shown = self.visible = False
-
-    @staticmethod
-    def _draw(hwnd, im, pos, hot) -> None:
-        w, h = im.size
-        dc = g32.CreateCompatibleDC(None)
-        bits = ctypes.c_void_p()
-        info = _BMI(40, w, -h, 1, 32, 0, 0, 0, 0, 0, 0, 0)
-        bmp = g32.CreateDIBSection(dc, ctypes.byref(info), 0, ctypes.byref(bits), None, 0)
-        try:
-            if not bmp:
-                return
-            data = premultiplied(im)
-            ctypes.memmove(bits, data, len(data))
-            old = g32.SelectObject(dc, bmp)
-            u32.UpdateLayeredWindow(hwnd, None, ctypes.byref(wintypes.POINT(pos[0] - hot, pos[1] - hot)), ctypes.byref(wintypes.SIZE(w, h)),
-                                    dc, ctypes.byref(wintypes.POINT(0, 0)), 0, ctypes.byref(_BLEND(0, 0, 255, 1)), 2)
-            g32.SelectObject(dc, old)
-        finally:
-            if bmp:
-                g32.DeleteObject(bmp)
-            g32.DeleteDC(dc)

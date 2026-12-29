@@ -1,6 +1,7 @@
 """Wake word ("Hey RAM AI"): which recognitions count, and that it never competes with hands-free for the microphone."""
 import asyncio
 import sys
+import time
 
 import pytest
 
@@ -395,9 +396,9 @@ def test_a_refused_call_rebuilds_the_recogniser_and_keeps_the_microphone(monkeyp
     built, calls = [], []
 
     class Flaky(ear.Phrases):
-        def __init__(self, phrases, others):
+        def __init__(self, phrases, others, sounds=None):
             built.append(1)
-            self.phrases, self.others, self.rebuilt = phrases, others, 0
+            self.phrases, self.others, self.sounds, self.rebuilt = phrases, others, sounds, 0
 
         def _hear(self, pcm, limit):
             calls.append(1)
@@ -405,5 +406,76 @@ def test_a_refused_call_rebuilds_the_recogniser_and_keeps_the_microphone(monkeyp
                 raise OSError("Member not found")
             return ("hi alexa", 0, 0.9)
 
-    p = Flaky(["hi alexa"], [])
-    assert p.hear(b"\0\0") == ("hi alexa", 0, 0.9) and len(built) == 2 and p.rebuilt == 1
+    p = Flaky(["hi alexa"], [], {"alexa": ["x"]})
+    assert p.hear(b"\0\0") == ("hi alexa", 0, 0.9) and len(built) == 2 and p.rebuilt == 1 and p.sounds == {"alexa": ["x"]}
+
+
+def test_ordinary_talk_that_sounds_like_the_name_does_not_wake_it():
+    """23 Dec: it woke when nobody had called. Measured: talk was taken for "hi alexa" at 0.11 to 0.4, real calls score more."""
+    from ramai.wake import is_call
+
+    for text, level, score, stands_alone, woke in (
+            ("hi alexa", 0, .9, True, True), ("hi alexa", 1, .5, False, True),            # "Hi Alexa, open Outlook"
+            ("hi alexa", 1, .39, True, False), ("hi alexa", 1, .11, False, False), ("hi alexa", 2, .9, True, False),
+            ("alexa", 0, .85, True, True), ("alexa", 0, .7, True, False),                 # the name alone has to be clearer
+            ("alexa", 0, .95, False, False),                                              # ... and stand alone: "the lexicon has ..."
+            ("lakshmi", 0, .95, True, False)):
+        assert is_call(text, "hi alexa", level, score, stands_alone) is woke, (text, level, score, stands_alone)
+    assert is_call("hi alexa", "hi alexa", 1, .5, True, strict=True) is False
+
+
+def test_a_call_that_was_not_clear_counts_when_repeated(monkeypatch):
+    from ramai import wake
+
+    clock = [0.0]
+    monkeypatch.setattr(wake.time, "monotonic", lambda: 1000 + clock[0])
+
+    def said(*seq):
+        w, clock[0] = WakeWord(FakeSettings(wake_word=True, wake_phrase="hi alexa"), lambda: None), 0.0
+        out = []
+        for t, score, stands_alone in seq:
+            clock[0] = t
+            out.append(w.fire("hi alexa", 2, score, stands_alone))
+        return out
+
+    assert said((0, .4, True), (4, .35, True)) == [False, True]
+    assert said((0, .4, True), (20, .4, True)) == [False, False]           # too far apart
+    assert said((0, .4, False), (4, .4, False)) == [False, False]          # in the middle of a conversation
+    assert said((0, .1, True), (4, .1, True)) == [False, False]            # next to nothing
+
+
+def test_only_a_taught_name_gets_the_new_rule(monkeypatch):
+    """ "Hey RAM AI" scores lower and was not heard at all under the rule made for "Alexa"."""
+    from ramai import wake
+
+    assert wake.taught("hi alexa") and wake.taught("Hey Alexa") and not wake.taught("hey ram ai")
+    made = []
+    monkeypatch.setattr(wake.ear, "Phrases", lambda say, others, sounds: made.append(others))
+    wake.recogniser("hi alexa"), wake.recogniser("hey ram ai")
+    assert "lakshmi" in made[0] and "lakshmi" not in made[1]
+
+
+@pytest.mark.parametrize("heard,times", [(("alexa", 0, 0.95), 1), (("alexa", 0, 0.6), 0), (("hi alexa", 1, 0.3), 0), (("hi alexa", 1, 0.6), 1)])
+def test_the_listener_uses_the_rule_of_the_taught_name(monkeypatch, heard, times):
+    w, woke = own_listener(monkeypatch, [heard])
+    w.start()
+    assert until(lambda: w.status()["listening"])
+    FakeMic.script.append(b"xx")
+    assert until(lambda: w.heard)
+    time.sleep(0.05)
+    assert len(woke) == times
+    w.stop(wait=3)
+
+
+def test_stop_listening_lets_go_of_the_microphone_and_comes_back(monkeypatch):
+    w, woke = own_listener(monkeypatch, [("hi alexa", 0, 0.9), ("hi alexa", 0, 0.9)])
+    w.start()
+    assert until(lambda: w.status()["listening"]) and FakeMic.opened == 1
+    w.settings["mic_off"] = True
+    assert until(lambda: FakeMic.closed == 1) and until(lambda: not w.status()["listening"])
+    FakeMic.script.append(b"xx")
+    assert not until(lambda: woke, 0.5) and FakeMic.opened == 1 and w.status()["mic_off"]
+    FakeMic.script.clear()
+    w.settings["mic_off"] = False
+    assert until(lambda: w.status()["listening"], 8) and FakeMic.opened == 2
+    w.stop(wait=3)

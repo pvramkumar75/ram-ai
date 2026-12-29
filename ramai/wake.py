@@ -30,6 +30,17 @@ ALIKE = ["excel", "outlook", "email", "relax", "i will relax", "relaxed", "a lec
          "a legacy", "a letter", "a lesson", "a lot", "at least", "exactly", "electric", "electrical", "alert", "a legal", "complex", "the next",
          "a list", "in excel", "reflex", "flexible", "a left", "annexure", "a desk", "texas", "lexus", "ram", "program", "diagram", "hey man",
          "hey there", "hey brother", "high rate", "hi everyone", "hello everyone", "hello sir", "hi sir", "okay sir"]
+# How a name is really said here: the recogniser only knows the American way and took an Indian "Alexa" for "in excel".
+# A name listed here is judged by is_call(), measured on some 200 calls and 20 minutes of office talk. Any other name keeps the
+# older rule, is_wake(): with the new one "hey ram ai" was not heard at all.
+SOUNDS = {"alexa": ["ax l eh k s ax", "ih l eh k s aa", "eh l eh k s aa", "ae l eh k s aa", "ax l eh k s aa"]}
+ALSO = {"alexa": [       # what ordinary office talk was taken for it
+         "lakshmi", "hi lakshmi", "hey lakshmi", "a lakh", "lakhs", "a lakh extra", "alekhya", "hi alekhya", "lexicon", "the lexicon", "hi alexander",
+         "high tension", "i'll ask", "i'll ask her", "let's see", "hi let's", "okay let's", "hey let's", "hey listen", "hi listen", "all extra",
+         "axis", "a legal letter", "the elections", "relaxation", "excellent", "an extra", "i like a sample", "i like the"]}
+CLEAR, CLEAR_NAME = 0.45, 0.8    # score one hearing needs: with its greeting / the name alone ("only when very clear": 0.1 more)
+FAINT = 0.3             # below that a hearing is nothing; from there on, said twice in a row counts
+ALONE = 1.75            # seconds of sound (with the quiet around it) that hold the call and nothing else
 COOLDOWN = 4.0          # seconds after a wake before another one counts
 AGAIN = 8.0             # seconds in which a second faint hearing counts
 PROBLEMS = {1: "too much background noise", 2: "no sound from the microphone", 3: "the sound is too loud", 4: "the sound is too quiet",
@@ -85,6 +96,14 @@ def variants(phrase: str) -> list[str]:
     return res
 
 
+def taught(phrase: str) -> bool:
+    return name_of(phrase) in SOUNDS
+
+
+def recogniser(phrase: str):
+    return ear.Phrases(variants(phrase), ALIKE + ALSO.get(name_of(phrase), []), SOUNDS)
+
+
 def matches(text: str, phrase: str) -> bool:
     return norm(text).replace(".", " ") in {norm(v) for v in variants(phrase)}
 
@@ -98,6 +117,15 @@ def is_wake(text: str, phrase: str, confidence: int, raw: float, strict: bool = 
     if strict:
         return confidence <= 1 and raw >= 0.3
     return confidence <= 1 or raw >= 0.2
+
+
+def is_call(text: str, phrase: str, confidence: int, raw: float, said_alone: bool, strict: bool = False) -> bool:
+    """The same question for a taught name in RAM AI's own listener (ear.py), whose scores can be trusted: most real calls score above 0.45 and
+    most talk that only sounds like it below. The name without a greeting must also stand alone: "the lexicon has ..." once woke it."""
+    if confidence > 1 or not matches(text, phrase):
+        return False
+    bare = norm(text) == alone(phrase) != norm(phrase)
+    return raw >= (CLEAR_NAME if bare else CLEAR) + (0.1 if strict else 0.0) and (said_alone or not bare)
 
 
 class MicSilent(RuntimeError):
@@ -132,7 +160,7 @@ class WakeWord:
     # ------------------------------------------------------------------ control
     @property
     def wanted(self) -> bool:
-        return bool(self.settings.get("wake_word")) and not self.hands_free
+        return bool(self.settings.get("wake_word")) and not self.settings.get("mic_off") and not self.hands_free
 
     def status(self) -> dict:
         now = time.time()
@@ -140,7 +168,7 @@ class WakeWord:
                 "mic": self.mic, "states": [(s, round(now - t, 1)) for s, t in self.states],
                 "sound_ago": round(now - self.sound_at) if self.sound_at else None, "say": variants(self.phrase)[0], "name": alone(self.phrase),
                 "enabled": bool(self.settings.get("wake_word")), "listening": self.running and not self.hands_free, "phrase": self.phrase,
-                "own": self.own, "stuck": self.error == STUCK,
+                "own": self.own, "stuck": self.error == STUCK, "mic_off": bool(self.settings.get("mic_off")),
                 "error": self.error, "paused_for_hands_free": self.hands_free,
                 "log": [(time.strftime("%d %H:%M:%S", time.localtime(t)), w) for t, w in self.log]}
 
@@ -197,16 +225,21 @@ class WakeWord:
     def set_hands_free(self, on: bool) -> None:
         self._hf_until = time.monotonic() + LEASE if on else 0.0
 
-    def fire(self, text: str, confidence: int, raw: float) -> bool:
-        """Called for each recognised phrase. True when it woke RAM AI."""
+    def fire(self, text: str, confidence: int, raw: float, said_alone: bool | None = None) -> bool:
+        """Called for each recognised phrase. True when it woke RAM AI. said_alone: was that all that was said, with a pause after it?
+        (None: not a taught name, or Windows' speech service is listening, which does not tell and scores differently.)"""
         if not norm(text):
             return False             # Windows heard speech but nothing on the list
         now, strict = time.monotonic(), bool(self.settings.get("wake_strict"))
         near = confidence <= 2 and matches(text, self.phrase)
-        woke = is_wake(text, self.phrase, confidence, raw, strict)
+        if said_alone is None:
+            woke = is_wake(text, self.phrase, confidence, raw, strict)
+        else:
+            woke = is_call(text, self.phrase, confidence, raw, said_alone, strict)
+            near = near and (woke or said_alone and raw >= FAINT)        # in the middle of a sentence it was not meant for RAM AI
         if near and not woke and not strict:         # faint, but you said it again: two in a row are no accident
             at, before = self.faint
-            woke = now - at <= AGAIN and before + raw >= 0.15
+            woke = now - at <= AGAIN and before + raw >= (0.15 if said_alone is None else 2 * FAINT)
         if near:
             self.faint = (0.0, 0.0) if woke else (now, raw)
         self.heard.append({"text": norm(text), "sure": round(raw, 2), "level": confidence, "at": time.time(),
@@ -262,7 +295,7 @@ class WakeWord:
         """Listen with RAM AI's own hold on the microphone. It stays open, also while hands-free is on: opening and closing it again
         and again is what upsets sound drivers, and it is shared, so no other program notices."""
         phrase = self.phrase
-        words = ear.Phrases(variants(phrase), ALIKE)
+        words = recogniser(phrase)
         self.opening = True
         try:
             mic = ear.Microphone()
@@ -276,7 +309,7 @@ class WakeWord:
             cut, meter = ear.Segments(), Mic()
             last = look = time.monotonic()
             early, seen_rebuilt = None, 0
-            while self._mine(turn) and self.settings.get("wake_word"):
+            while self._mine(turn) and self.settings.get("wake_word") and not self.settings.get("mic_off"):
                 time.sleep(0.05)
                 data, now = mic.read(), time.monotonic()
                 if data:
@@ -288,7 +321,7 @@ class WakeWord:
                     self.problem = "the microphone is muted (a key on the keyboard, or Windows Settings > System > Sound)" if level and level[1] else ""
                 if phrase != self.phrase:
                     phrase = self.phrase
-                    words, cut, seen_rebuilt = ear.Phrases(variants(phrase), ALIKE), ear.Segments(), 0
+                    words, cut, seen_rebuilt = recogniser(phrase), ear.Segments(), 0
                 for sound, finished in cut.feed(data):
                     if self.hands_free:
                         continue
@@ -301,8 +334,14 @@ class WakeWord:
                         early = None             # the same words as a moment ago, now to their end
                         continue
                     early = None
+                    known = taught(phrase)
+                    if known and got and not finished and norm(got[0]) == alone(phrase):
+                        continue                 # the name alone counts only when nothing follows it: wait for the end
                     if got and got[1] <= 1 or got and matches(got[0], phrase):
-                        self.fire(got[0], got[1], got[2] if got[1] <= 1 else min(got[2], 0.19))      # unsure ones count only when repeated
+                        if known:
+                            self.fire(got[0], got[1], got[2], finished and len(sound) <= ALONE * ear.RATE * 2)
+                        else:
+                            self.fire(got[0], got[1], got[2] if got[1] <= 1 else min(got[2], 0.19))      # unsure ones count only when repeated
                         early = None if finished else matches(got[0], phrase) or None
         finally:
             mic.close()

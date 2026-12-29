@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "RAM AI"
-VERSION = "0.11.3"
+VERSION = "0.11.4"
 
 
 def data_dir() -> Path:
@@ -145,6 +145,7 @@ DEFAULTS: dict[str, Any] = {
     "voice_barge_in": True,      # hands-free: talking while RAM AI speaks cuts it off; talking during a task pauses it until you finish
     "wake_word": False,          # listen for the wake phrase in the background and switch hands-free on when it is heard
     "wake_phrase": "hey ram ai",
+    "mic_off": False,            # you told RAM AI to stop listening: no hands-free, no wake phrase, until you switch it back on
     "wake_strict": False,        # True: only a clear hearing wakes it (for a room where others talk); False: faint ones count too
     "auto_routine": True,        # read-only commands (date, programs, memory, file lists) and opening your documents run without asking
     "tool_routing": True,        # send the model only the tools a task needs (faster, cheaper); off = all tools every step
@@ -159,6 +160,7 @@ DEFAULTS: dict[str, Any] = {
     "voice_natural": True,       # allow Microsoft's online "Natural" voices (the reply text is sent to Microsoft to be spoken)
     "show_work": True,           # do apps and mail visibly, step by step, with the mouse (False = in the background, faster)
     "ai_pointer": True,          # show RAM AI's own see-through pointer where it is working
+    "type_on_screen": True,      # type what RAM AI wants to tell you over the app it is working in (see typist.py)
     "mouse_interrupts": True,    # moving your mouse holds RAM AI's hands until you stop; Escape twice stops the task on the screen
     "mini_pos": [],              # where the small window was last left: [x, y] (screen pixels)
     "device_id": "",
@@ -175,7 +177,7 @@ DEFAULTS: dict[str, Any] = {
     "custom_model": "",
     "local_base_url": "http://localhost:11434/v1",
     "local_model": "",
-    "vision": {"enabled": False, "consent": False, "base_url": "", "model": ""},
+    "vision": {"enabled": False, "consent": False, "base_url": "", "model": "", "main": ""},   # main: the main AI provider the user lets see pictures ("" = none)
     "roots": [],  # [{"path": str, "write": bool}]
     "output_dir": "",
     "excluded_apps": DEFAULT_EXCLUDED_APPS,
@@ -251,7 +253,7 @@ class Settings:
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks(
   id TEXT PRIMARY KEY, instruction TEXT, device TEXT, state TEXT, plan TEXT,
-  result TEXT, error TEXT, created REAL, updated REAL);
+  result TEXT, error TEXT, created REAL, updated REAL, thread TEXT);
 CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, task_id TEXT, device TEXT,
   event TEXT, tool TEXT, data TEXT);
@@ -265,6 +267,8 @@ CREATE INDEX IF NOT EXISTS audit_task ON audit(task_id);
 
 
 class DB:
+    watch = None                 # called with (task_id, event, tool, data) for every log entry: the words typed on the screen
+
     def __init__(self, path: Path | None = None):
         self.path = path or (data_dir() / "ramai.db")
         self._lock = threading.RLock()
@@ -272,6 +276,8 @@ class DB:
         self.conn.row_factory = sqlite3.Row
         with self._lock:
             self.conn.executescript(SCHEMA)
+            if "thread" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(tasks)")}:   # history from before 0.11.4
+                self.conn.execute("ALTER TABLE tasks ADD COLUMN thread TEXT")
             self.conn.commit()
 
     def exec(self, sql: str, params: tuple = ()) -> None:
@@ -297,6 +303,11 @@ class DB:
             "INSERT INTO audit(ts,task_id,device,event,tool,data) VALUES(?,?,?,?,?,?)",
             (time.time(), task_id, device, event, tool, payload),
         )
+        if self.watch:
+            try:
+                self.watch(task_id, event, tool, data)
+            except Exception:
+                pass
 
     def purge_older_than(self, days: int) -> None:
         cutoff = time.time() - days * 86400

@@ -202,7 +202,7 @@ async function loadSchedules() {
 async function trackTask(id) {
   if (tasks.has(id)) return;
   try { const r = await api(`/tasks/${id}/events`);
-    const t = { id, instruction: r.instruction, device: r.device, events: r.events, lastId: r.events.length ? r.events[r.events.length - 1].id : 0, state: r.state, result: r.result, error: r.error, created: r.created };
+    const t = { id, instruction: r.instruction, device: r.device, events: r.events, lastId: r.events.length ? r.events[r.events.length - 1].id : 0, state: r.state, result: r.result, error: r.error, created: r.created, thread: r.thread || id };
     tasks.set(id, t); renderTask(t); } catch { }
 }
 // scheduled runs start on their own: pick them up in the Agent feed
@@ -292,7 +292,7 @@ const keysTxt = k => (k || []).map(x => x.length === 1 ? x.toUpperCase() : x[0].
 function stepLabel(tool, a) {
   a = a || {};
   const L = {
-    screenshot: () => "Looked at the screen", describe_screen: () => "Analysed the screen",
+    screenshot: () => "Looked at the screen", describe_screen: () => "Looked at a picture of the window",
     click: () => `${a.double ? "Double-clicked" : a.button === "right" ? "Right-clicked" : "Clicked"} at (${a.x}, ${a.y})`,
     mouse_move: () => `Moved the pointer to (${a.x}, ${a.y})`, type_text: () => `Typed “${short(a.text, 50)}”`,
     hotkey: () => `Pressed ${keysTxt(a.keys)}`, scroll: () => `Scrolled ${a.amount > 0 ? "up" : "down"}`, wait: () => `Waited ${a.seconds}s`,
@@ -568,37 +568,54 @@ function syncWork() {
   document.body.classList.toggle("nopanel", !panel);
   $("#stop").hidden = !busy; $("#takectl").hidden = !busy && !held; $("#tomini").hidden = !busy || isMini(); $("#nowbar").hidden = !busy; $("#conv-title").hidden = busy;
   if (busy) $("#now-text").textContent = (t.state === "Awaiting approval" ? "Waiting for you" : "Working") + " · " + short(t.instruction, 70);
-  if (!act.some(steerable)) asNew = false;
-  const can = !remoteSel() && act.some(steerable), tgt = steerTarget();
-  $("#steerbar").hidden = !can; $("#mode").hidden = $("#folders").hidden = !!tgt;
-  const line = !can ? "" : tgt ? "Changes the running task: " + short(tgt.instruction.replace(/\s+/g, " "), 70) : "Starts a new task. The running one carries on.";
-  if ($("#steer-text").textContent !== line) { $("#steer-text").textContent = line; $("#steer-sw").textContent = tgt ? "New task instead" : "Change the running task"; $("#instr").placeholder = tgt ? "Tell RAM AI what to change, e.g. make it Friday instead" : "Give RAM AI a task or ask a follow-up"; }
+  const can = !remoteSel() && act.some(steerable), tgt = steerTarget(), old = can ? null : chatLast(), next = can ? null : chatNext();
+  $("#steerbar").hidden = !can && !old; $("#mode").hidden = $("#folders").hidden = !!tgt;
+  const line = tgt ? "Changes the running task: " + short(tgt.instruction.replace(/\s+/g, " "), 70) : can ? "Starts a new task. The running one carries on."
+    : next ? "Remembers this chat: " + chatTitle(next) : old ? "Starts a new task, without this chat." : "";
+  if ($("#steer-text").textContent !== line) { $("#steer-text").textContent = $("#steer-text").title = line; $("#steer-sw").textContent = tgt || next ? "New task instead" : can ? "Change the running task" : "Continue this chat"; $("#instr").placeholder = tgt ? "Tell RAM AI what to change, e.g. make it Friday instead" : next ? "Ask a follow-up, or say what to do next" : "Give RAM AI a task"; }
   if (hf.on) hfUI();
   $("#pcbtn").setAttribute("aria-expanded", String(panel)); $("#peek").setAttribute("aria-pressed", String(peek)); $("#peek span").textContent = peek ? "Hide the screen" : "Show the screen now";
 }
 $("#pcbtn").onclick = () => { panel = !panel; try { localStorage.setItem("ramai-panel", panel ? "on" : "off"); } catch { } syncWork(); };
 $("#peek").onclick = () => { peek = !peek; syncWork(); };
 $("#newtask").onclick = () => {
-  showView("main"); asNew = true;
-  for (const t of tasks.values()) if (DONE.includes(t.state) && t.el) { t.el.remove(); t.away = true; }
+  showView("main"); asNew = true; chat.id = null; clearDone();
   if (!activeTasks().length) { $("#empty-hint").classList.remove("hidden"); $("#conv-title").textContent = "New task"; }
   $("#ap-misc").querySelectorAll(".final").forEach(x => x.remove());
-  setMode("ask"); $("#instr").focus();
+  setMode("ask"); syncWork(); $("#instr").focus();
 };
 const STATE_TXT = { Completed: "Done", Incomplete: "Not fully done", Failed: "Failed", Cancelled: "Stopped", "Awaiting approval": "Waiting for you" };
 function checks(res) { const l = String(res || "").split("\n"), i = l.findIndex(x => CHECK_RE.test(x)); if (i < 0) return 0; let n = 0; for (const x of l.slice(i + 1)) { if (/^\s*([-*•]|\d+[.)])\s+/.test(x)) n++; else if (x.trim() || n) break; } return n; }
 let recentKey = "";
 async function loadRecentList(list) {
-  try { list = (list || await api("/tasks")).slice(0, 12); } catch { return; }
-  const key = JSON.stringify(list.map(t => [t.id, t.state])); if (key === recentKey) return; recentKey = key;
-  $("#recent").innerHTML = list.map(t => { const n = t.state === "Completed" ? checks(t.result) : 0, s = STATE_TXT[t.state] || "Working";
-    return `<button type="button" class="rec ${n || ["Incomplete", "Awaiting approval"].includes(t.state) ? "warn" : ""}" data-id="${esc(t.id)}" title="${esc(short(t.instruction, 300))}"><span class="rt">${esc(short(t.instruction.replace(/\s+/g, " "), 60))}</span><span class="rs">${s}${n ? `, ${n} to check` : ""}</span></button>`; }).join("") || '<p class="rs none">Your tasks will be listed here.</p>';
+  try { list = list || await api("/tasks"); } catch { return; }
+  const size = {}, seen = new Set(); for (const t of list) size[t.thread] = (size[t.thread] || 0) + 1;      // one row per chat: its first request, its latest state
+  list = list.filter(t => !seen.has(t.thread) && seen.add(t.thread)).slice(0, 12);
+  const key = JSON.stringify(list.map(t => [t.id, t.state, size[t.thread]])); if (key === recentKey) return; recentKey = key;
+  $("#recent").innerHTML = list.map(t => { const more = size[t.thread] > 1 ? ` · ${size[t.thread]} requests` : ""; t = { ...t, instruction: t.chat || t.instruction }; const n = t.state === "Completed" ? checks(t.result) : 0, s = STATE_TXT[t.state] || "Working";
+    return `<button type="button" class="rec ${n || ["Incomplete", "Awaiting approval"].includes(t.state) ? "warn" : ""}" data-id="${esc(t.thread)}" title="${esc(short(t.instruction, 300))}"><span class="rt">${esc(short(t.instruction.replace(/\s+/g, " "), 60))}</span><span class="rs">${s}${more}${n ? `, ${n} to check` : ""}</span></button>`; }).join("") || '<p class="rs none">Your tasks will be listed here.</p>';
   const attn = $("#recent").querySelectorAll(".rec.warn").length; $("#recent-n").hidden = !attn; $("#recent-n").textContent = attn; $("#recentbtn").title = "Show or hide your recent tasks" + (attn ? ` (${attn} to check)` : "");
-  $("#recent").querySelectorAll(".rec").forEach(b => b.onclick = async () => {
-    showView("main"); await trackTask(b.dataset.id); const t = tasks.get(b.dataset.id); if (!t) return;
-    if (t.away || !t.el.isConnected) placeTask(t); $("#conv-title").textContent = short(t.instruction, 90);
-    followBottom = false; t.el.scrollIntoView({ block: "start" });
-  });
+  $("#recent").querySelectorAll(".rec").forEach(b => b.onclick = () => openChat(b.dataset.id));
+}
+
+// ---------------------------------------------------------------- one task, one chat
+// What you write next belongs to the chat on screen, and RAM AI is given all of it (also what was stopped). "New task" starts an empty one.
+// A chat nobody touched for six hours is over, unless you open it again from Recent.
+const CHAT_GAP = 6 * 3600, chat = { id: null, pinned: false };
+const chatTasks = () => [...tasks.values()].filter(t => t.thread === chat.id && (t.remote?.id || null) === (remoteSel()?.id || null)).sort((a, b) => (a.created || 0) - (b.created || 0));
+const chatLast = () => chat.id ? chatTasks().pop() || null : null;
+const lastTouch = t => Math.max(t.created || 0, t.events.length ? t.events[t.events.length - 1].ts : 0);
+const chatTitle = t => short(((chatTasks()[0] || t).instruction || "").replace(/^\[(Scheduled|Test of)[^\]]*\]\s*/, "").replace(/\s+/g, " "), 60);
+function chatNext() { const t = asNew ? null : chatLast(); return t && (chat.pinned || nowSec() + (t.skew || 0) - lastTouch(t) < CHAT_GAP) ? t : null; }
+function clearDone(keep) { for (const t of tasks.values()) if (DONE.includes(t.state) && t.el && t.thread !== keep) { t.el.remove(); t.away = true; } }
+async function openChat(id, pinned = true) {
+  if (pinned) showView("main");
+  let list; try { list = (await api("/tasks?thread=" + encodeURIComponent(id))).slice(0, 12).reverse(); } catch { return; }
+  for (const r of list) await trackTask(r.id);
+  clearDone(id); chat.id = id; chat.pinned = pinned; asNew = false;
+  for (const r of list) { const t = tasks.get(r.id); if (t && (t.away || !t.el.isConnected)) placeTask(t); }
+  if (list.length) $("#conv-title").textContent = short(list[0].chat || list[0].instruction, 90);
+  syncWork(); followBottom = true; scrollDown();
 }
 
 // ---------------------------------------------------------------- sending tasks
@@ -606,16 +623,20 @@ async function loadRecentList(list) {
 let asNew = false, spokenSubmit = false;
 const steerable = t => !t.remote && !t.instruction.startsWith("[Scheduled");
 function steerTarget() { if (asNew || remoteSel()) return null; return activeTasks().filter(steerable).sort((a, b) => (a.created || 0) - (b.created || 0)).pop() || null; }
-$("#steer-sw").onclick = () => { asNew = !asNew; syncWork(); $("#instr").focus(); };
+$("#steer-sw").onclick = () => {
+  if (!steerTarget() && !activeTasks().some(steerable)) { if (chatNext()) asNew = true; else { asNew = false; chat.pinned = true; } }
+  else asNew = !asNew;
+  syncWork(); $("#instr").focus(); };
 async function dispatch(ins, { spoken = false, fresh = false, m = mode } = {}) {
   const tgt = fresh ? null : steerTarget(); followBottom = true;
   if (tgt) { const r = await api(`/tasks/${tgt.id}/steer`, "POST", { text: ins, spoken }); apKey = ""; return r.how; }
   const rd = remoteSel();
   if (rd && !rd.online) throw new Error("That computer is offline. The task was NOT queued.");
-  const r = await api("/tasks", "POST", { instruction: ins, device_id: rd ? rd.id : undefined, pre_approve: m === "pre", full_access: m === "full", allow_phrase: false });
-  asNew = false;
+  const prev = fresh ? null : chatNext();
+  const r = await api("/tasks", "POST", { instruction: ins, device_id: rd ? rd.id : undefined, after: prev ? prev.id : undefined, pre_approve: m === "pre", full_access: m === "full", allow_phrase: false });
+  asNew = false; if (!prev) { clearDone(); chat.id = r.task_id; chat.pinned = false; }
   if (!tasks.has(r.task_id)) {
-    const t = { id: r.task_id, instruction: ins, device: r.device, remote: rd || null, events: [], lastId: 0, state: "Planning", created: Date.now() / 1000 };
+    const t = { id: r.task_id, thread: chat.id, instruction: ins, device: r.device, remote: rd || null, events: [], lastId: 0, state: "Planning", created: Date.now() / 1000 };
     tasks.set(t.id, t); renderTask(t);
   }
   return "new";
@@ -758,15 +779,35 @@ function hfClock(fn) {
 // Mute = RAM AI does not speak; it keeps listening to you, shows what it would have said, and the cue below stays on screen.
 const muted = () => S?.settings?.voice_replies === false;
 function voiceChip() {
-  const m = muted(), on = hf.on;
-  const c = $("#hfstate"); c.hidden = !on; c.classList.toggle("muted", m); c.textContent = m ? "Voice on · muted" : "Voice on";
-  const mc = $("#mini-voice"); mc.hidden = !on; mc.classList.toggle("muted", m); mc.textContent = m ? "Muted · still listening to you" : "Voice on · listening";
+  const m = muted(), on = hf.on, off = micOff(), wake = !!S?.settings?.wake_word;
+  $("#hfbar").classList.toggle("off", off); $("#hfbar .tki use").setAttribute("href", "icons.svg#" + (off ? "mic-off" : "mic"));
+  const c = $("#hfstate"); c.hidden = !on; c.classList.toggle("off", off); c.classList.toggle("muted", m && !off); c.textContent = off ? "Not listening" : m ? "Voice on · muted" : "Voice on";
+  const mc = $("#mini-voice"); mc.hidden = !on && !wake; mc.classList.toggle("off", off); mc.classList.toggle("muted", on && m && !off);
+  mc.textContent = off ? "Not listening" : !on ? "Waiting for the wake phrase" : m ? "Muted · still listening to you" : "Voice on · listening";
+  for (const b of [$("#hfear"), $("#mini-ear"), $("#wake-ear")]) {
+    b.hidden = b.id === "hfear" ? !on : b.id === "wake-ear" ? on || !wake : !on && !wake;
+    b.setAttribute("aria-pressed", String(off)); b.querySelector("span").textContent = off ? "Listen again" : "Stop listening";
+    b.querySelector("use").setAttribute("href", "icons.svg#" + (off ? "mic" : "mic-off"));
+    b.title = (off ? "Let RAM AI hear you again" : "RAM AI lets go of the microphone: it hears nothing, not even the wake phrase, until you press this again") + " (Ctrl+Alt+L, from any app)";
+  }
   for (const b of [$("#hfmute"), $("#mini-mute")]) {
     if (b.id === "mini-mute") b.hidden = !on;
     b.classList.toggle("on", m); b.setAttribute("aria-pressed", String(m));
-    b.querySelector("span").textContent = m ? "Unmute" : "Mute"; b.querySelector("use").setAttribute("href", "icons.svg#" + (m ? "volume-x" : "volume-2"));
+    b.querySelector("span").textContent = m ? "Unmute voice" : "Mute voice"; b.querySelector("use").setAttribute("href", "icons.svg#" + (m ? "volume-x" : "volume-2"));
     b.title = (m ? "Let RAM AI speak again" : "Mute RAM AI's voice. It keeps listening to you") + " (Ctrl+Alt+M)";
   }
+}
+// Stop listening = the microphone is let go, for hands-free voice and for the wake phrase, until you switch it back on yourself.
+const micOff = () => !!S?.settings?.mic_off;
+function micSync(off) {
+  if (!S?.settings || off === micOff()) return;
+  S.settings.mic_off = off; wakeNow = null;
+  if (off) { hf.text = hf.interim = hf.over = ""; hf.flushAt = 0; hf.note = ""; hfDrop(); hf.rec = null; hfRelease(); } else { hf.startAt = 0; hf.idleAt = Date.now() + HF_IDLE; }
+  hfUI();
+}
+async function setMic(off) {
+  hf.micAt = Date.now() + 3000; micSync(off);
+  try { await api("/voice/mic", "POST", { off }); } catch (x) { toast(x.message); }
 }
 async function setMuted(m, keepSpeaking) {
   if (S?.settings) S.settings.voice_replies = !m;
@@ -782,12 +823,13 @@ function hfUI() {
   voiceChip();
   bar.hidden = !hf.on; bar.classList.toggle("talk", hf.speaking); bar.classList.toggle("muted", muted()); if (!hf.on) return;
   const said = (hf.text + " " + hf.interim).trim();
-  $("#hfmsg").textContent = hf.speaking ? hf.saying : said || hf.note || (muted() ? "Muted, but still listening. Say what you need done." : steerTarget() ? "Listening. Say what to change, or “stop”." : "Listening. Say what you need done.");
+  $("#hfmsg").textContent = hf.speaking ? hf.saying : micOff() ? "Not listening. Press “Listen again” when you want to talk." : said || hf.note || (muted() ? "Muted, but still listening. Say what you need done." : steerTarget() ? "Listening. Say what to change, or “stop”." : "Listening. Say what you need done.");
   $("#hfhush").hidden = !hf.speaking;
 }
 async function hfStart() {
   if (hf.on) return;
-  hf.calledAt = Date.now();      // what is said straight after switching it on is meant for RAM AI
+  if (micOff()) await setMic(false);      // you switched voice on yourself, so you want to be heard (the wake phrase cannot do this: it is off too)
+  hf.byWake = 0; hf.calledAt = Date.now();      // what is said straight after switching it on is meant for RAM AI
   if (!SR()) { toast("Hands-free voice needs Microsoft Edge. You can still hold the mic button to speak.", 7000); return; }
   if (navigator.locks) {    // two RAM AI windows must not both listen
     const got = await new Promise(res => navigator.locks.request("ramai-voice", { ifAvailable: true }, l => { if (!l) { res(false); return; } return new Promise(free => { hf.unlock = free; res(true); }); }));
@@ -798,12 +840,12 @@ async function hfStart() {
   hf.tick = hfClock(hfTick); hfListen(); hfSay(RamVoice.line("on")); hfApprovals(pendingAps); hfUI();
   api("/voice/handsfree", "POST", { on: true }).catch(() => { });
 }
-function hfStop(why) {
+function hfStop(why, unused) {
   if (!hf.on) return;
   hf.on = false; hf.tick?.terminate(); hf.unlock?.(); hf.unlock = null; hf.queue = []; hf.speaking = false;
   try { speechSynthesis.cancel(); } catch { }
   hfDrop(); hf.rec = null; hfRelease(); hfUI(); toast(why || "Hands-free voice is off.", why ? 8000 : 3000);
-  api("/voice/handsfree", "POST", { on: false }).catch(() => { });
+  api("/voice/handsfree", "POST", { on: false, unused: !!unused }).catch(() => { });
 }
 // While you talk during a task, the task waits (before its next screen action) so it doesn't run on with the old plan.
 async function hfHold() {
@@ -818,11 +860,11 @@ async function hfRelease() {
 }
 function hfDrop() { const r = hf.rec; if (r) { r._dead = true; try { r.abort(); } catch { } } }    // what it still hears is thrown away
 function hfListen() {
-  if (!hf.on || (hf.speaking && !hfBarge()) || hf.rec) return;
+  if (!hf.on || micOff() || (hf.speaking && !hfBarge()) || hf.rec) return;
   const r = new (SR())(), born = Date.now(); hf.rec = r;
   r.lang = S?.settings?.voice_lang || "en-IN"; r.continuous = true; r.interimResults = true;
   r.onresult = e => {
-    if (r._dead || !hf.on) return;
+    if (r._dead || !hf.on || micOff()) return;
     if (hf.speaking && !r._barged) {          // heard while RAM AI talks: its own voice, or you cutting in?
       let heard = ""; for (let i = e.resultIndex; i < e.results.length; i++) heard += " " + e.results[i][0].transcript;
       if (!hfIsCmd(hfNorm(heard)) && RamVoice.isEcho(heard, hf.saying)) { hf.heard = heard.trim(); return; }
@@ -864,10 +906,12 @@ function hfTick() {
   if (!hf.on) return;
   const now = Date.now();
   if (now - (hf.toldAt || 0) > 15000) { hf.toldAt = now; api("/voice/handsfree", "POST", { on: true }).catch(() => { }); }    // still on: a closed window must not keep the wake phrase off
-  if (activeTasks().length) hf.idleAt = now + HF_IDLE;
+  if (activeTasks().length || micOff()) hf.idleAt = now + HF_IDLE;
+  // The wake phrase switched voice on, but nobody asked for anything: it was a mistake, so stop listening again.
+  if (hf.byWake && now - hf.byWake > 15000 && !hf.text && !hf.interim && !hf.speaking && !activeTasks().length && !pendingAps.length) { hfStop(`No request came, so I stopped listening. Say “${S?.settings?.wake_phrase || "hey ram ai"}” when you need me.`, true); return; }
   if (now - (hf.muteAt || 0) > 2000) {      // Ctrl+Alt+M mutes from outside this window
     hf.muteAt = now;
-    api("/voice/state").then(v => { if (hf.on && v && v.muted !== muted()) { if (S?.settings) S.settings.voice_replies = !v.muted; if (v.muted) hfHush(); hfUI(); } }).catch(() => { });
+    api("/voice/state").then(v => { if (hf.on && v && v.muted !== muted()) { if (S?.settings) S.settings.voice_replies = !v.muted; if (v.muted) hfHush(); hfUI(); } if (v && now > (hf.micAt || 0)) micSync(!!v.mic_off); }).catch(() => { });
   }
   if (hf.speaking) { if (now > hf.speakEnd) { try { speechSynthesis.cancel(); } catch { } hfSpoken(); } else if (hfBarge() && !hf.rec && now >= hf.startAt) hfListen(); }
   else if (hf.flushAt && now >= hf.flushAt) hfFlush();
@@ -888,10 +932,11 @@ async function hfHeard(said) {
   const ap = pendingAps.filter(a => !tgt || a.task_id === tgt.id).pop() || pendingAps[pendingAps.length - 1];
   hf.note = "Heard: “" + short(said, 90) + "”";
   try {
+    if (hfIsCmd(n)) hf.byWake = 0;
     if (HF_OFF.has(n)) return hfStop();
     if (HF_MUTE.has(n)) { hfSay(RamVoice.line("muted")); return setMuted(true, true); }       // the sentence is queued first, so it still gets said
     if (HF_UNMUTE.has(n)) { await setMuted(false); return hfSay(RamVoice.line("unmuted")); }
-    if (RamVoice.isCall(said, S?.settings?.wake_phrase)) { hf.calledAt = Date.now(); return hfSay(RamVoice.line("here")); }     // its name alone is not a task
+    if (RamVoice.isCall(said, S?.settings?.wake_phrase)) { hf.calledAt = Date.now(); if (hf.byWake) hf.byWake = Date.now(); return hfSay(RamVoice.line("here")); }     // its name alone is not a task
     if (HF_STOP.has(n)) { await hfRelease(); if (!activeTasks().length) return hfSay(RamVoice.line("idle")); await stopAll(); return hfSay(RamVoice.line("stopped")); }
     if (activeTasks().length && HF_PAUSE_W.has(n)) { hf.held = false; await setTakeover(true); return hfSay(RamVoice.line("paused")); }
     if ($("#takectl").classList.contains("on") && HF_RESUME.has(n)) { hf.held = false; await setTakeover(false); return hfSay(RamVoice.line("resumed")); }
@@ -909,12 +954,13 @@ async function hfHeard(said) {
     }
     const fresh = /^\s*(start a |a )?new task\b[\s:,.-]*/i, isNew = fresh.test(said), text = isNew ? said.replace(fresh, "") : said;
     const answers = ap && ap.kind === "question" && tgt && ap.task_id === tgt.id;
-    if (!answers && (hfNorm(text).split(" ").length < 2 || words.every(w => HF_YES.has(w)))) { hf.note += " (ignored)"; return; }    // a stray word is not a task
+    const t0 = tgt ? null : chatNext(), goesOn = !isNew && !!t0 && nowSec() + (t0.skew || 0) - lastTouch(t0) < 180 && RamVoice.isFollowUp(text);     // "continue", right after an answer
+    if (!answers && !goesOn && (hfNorm(text).split(" ").length < 2 || words.every(w => HF_YES.has(w)))) { hf.note += " (ignored)"; return; }    // a stray word is not a task
     // Talk nearby is not a request: it has to sound like one, unless it follows the name (or "new task") within a few seconds.
     const english = String(S?.settings?.voice_lang || "en").startsWith("en");
-    if (!answers && !isNew && english && Date.now() - (hf.calledAt || 0) > 12000 && !RamVoice.isRequest(text, activeTasks().length > 0)) {
+    if (!answers && !isNew && !goesOn && english && Date.now() - (hf.calledAt || 0) > 12000 && !RamVoice.isRequest(text, activeTasks().length > 0)) {
       hf.note += " (not a request, so ignored - say the name first if you meant it)"; return; }
-    hf.calledAt = 0;
+    hf.calledAt = hf.byWake = 0;
     const how = await dispatch(text, { spoken: true, fresh: isNew, m: "ask" });
     hfSay(RamVoice.line({ new: "start", queued: "queued", changed: "changed", answered: "answered", waiting: "waiting" }[how] || "start"));
   } catch (e) { hfSay(e.message); toast(e.message, 5000); } finally { hfRelease(); hfUI(); }
@@ -992,19 +1038,20 @@ function hfApprovals(list) {
   for (const a of list) { if (hf.told.has(a.id)) continue; hf.told.add(a.id);
     if (a.kind === "question") { hfSay(RamVoice.line("question") + " " + short(sayable(a.summary), 260)); continue; }
     const ask = "I need your okay" + (SAY_ASK[a.tool] || " for this one") + ". ";
-    if (a.voice && S?.settings?.voice_approvals !== false) { hfAsk(a); hfSay(ask + RamVoice.gist(a.summary) + ". Say confirm to go ahead, or no to leave it. You can also press the button."); }
+    if (a.voice && S?.settings?.voice_approvals !== false && !micOff()) { hfAsk(a); hfSay(ask + RamVoice.gist(a.summary) + ". Say confirm to go ahead, or no to leave it. You can also press the button."); }
     else hfSay(ask + "Have a look at the screen and press the button, or tell me what to change."); }
 }
 $("#hf").onclick = () => hf.on ? hfStop() : hfStart();
 $("#hfhush").onclick = hfHush;
 $("#hfmute").onclick = () => setMuted(!muted());
+for (const b of [$("#hfear"), $("#mini-ear"), $("#wake-ear")]) b.onclick = () => setMic(!micOff());
 document.addEventListener("keydown", e => { if (e.key === "Escape" && hf.on) { if (hf.speaking) hfHush(); else if (hf.text || hf.interim) { hf.text = hf.interim = ""; hf.flushAt = 0; hfDrop(); hf.note = "Discarded. Listening."; hfRelease(); hfUI(); } } });
 let wakeTimer = 0;
 // On the main screen: is the wake phrase really being listened for? (so a silent failure can never go unnoticed)
 let wakeNow = null;
 function wakeChip() {
   const c = $("#wakechip"), w = wakeNow; if (!c) return;
-  c.hidden = hf.on || !w || !w.enabled; if (c.hidden) return;
+  c.hidden = hf.on || !w || !w.enabled || micOff(); if (c.hidden) return;
   const bad = w.error || w.problem;
   c.classList.toggle("bad", !!bad); c.textContent = bad ? (w.stuck ? "Microphone stuck" : "Can’t hear you") : w.listening ? `Say “${w.phrase}”` : "Getting ready…";
   c.title = bad ? "Wake phrase: " + bad + " Click for details." : w.listening ? "RAM AI is listening for the wake phrase. " + wakeHeard(w) : "";
@@ -1020,14 +1067,15 @@ function wakeHeard(w) {      // what the wake phrase listener last made of the s
   const h = w.heard[w.heard.length - 1], ago = s => s < 2 ? "just now" : s < 90 ? s + " s ago" : Math.round(s / 60) + " min ago";
   const ear = w.problem ? ` Windows reports: ${w.problem}.` : "";
   if (!h) return (w.sound_ago === null ? "No sound from the microphone yet." : `Sound heard ${ago(w.sound_ago)}, but no known phrase yet.`) + ear;
-  return `Last heard “${h.text}” ${ago(h.ago)}` + ({ woke: ": that switched voice on.", unclear: S.settings.wake_strict ? ", but not clearly enough for “Only when very clear”." : ` faintly. Say it once more and it counts.` }[h.result] || ": not the wake phrase.") + ear;
+  return `Last heard “${h.text}” ${ago(h.ago)}` + ({ woke: ": that switched voice on.", unclear: S.settings.wake_strict ? ", but not clearly enough for “Only when very clear”." : ", not clearly enough. Say it once more and it counts." }[h.result] || ": not the wake phrase.") + ear;
 }
 async function hfKeyLoop() {     // Ctrl+Alt+H, pressed in any app
   let n = -1;
   for (;;) {
     try {
       const r = await api("/voice/hotkey?after=" + n); n = r.n; hf.key = r.ok;
-      if (r.pressed && r.wake) { if (!hf.on) await hfStart(); else if (hf.speaking) hfHush(); }     // "Hey RAM AI" only ever switches voice on
+      if (Date.now() > (hf.micAt || 0)) micSync(!!r.mic_off);      // Ctrl+Alt+L or the badge on the screen
+      if (r.pressed && r.wake) { if (!hf.on) { await hfStart(); hf.byWake = Date.now(); } else if (hf.speaking) hfHush(); }     // "Hey RAM AI" only ever switches voice on
       else if (r.pressed) { if (hf.on && hf.speaking) hfHush(); else if (hf.on) hfStop(); else await hfStart(); }
       hfUI();
     } catch { await sleep(3000); }
@@ -1058,18 +1106,9 @@ async function pollTasks() {
 }
 async function pollApprovals() { if (remoteSel()) return; try { renderApprovals(await api("/approvals"), null); } catch { } }
 
-// previous conversation (last few tasks) so the panel isn't empty after a restart
+// the last chat, so the panel isn't empty after a restart and you can carry on where you stopped
 async function loadRecent() {
-  try {
-    const list = (await api("/tasks")).slice(0, 4).reverse();
-    for (const r of list) {
-      if (tasks.has(r.id)) continue;
-      const ev = await api(`/tasks/${r.id}/events`);
-      const t = { id: r.id, instruction: r.instruction, device: r.device, events: ev.events, lastId: ev.events.length ? ev.events[ev.events.length - 1].id : 0,
-        state: ev.state, result: ev.result, error: ev.error, created: r.created, open: false };
-      tasks.set(t.id, t); renderTask(t);
-    }
-  } catch { }
+  try { const r = (await api("/tasks")).find(t => !/^\[(Scheduled|Test of)/.test(t.instruction)); if (r) await openChat(r.thread, false); } catch { }
 }
 
 // ================================================================ LEFT PANE: live screen
@@ -1180,13 +1219,15 @@ async function renderSettings() {
         <button class="p-save">Save</button><button class="ghost p-test">Test &amp; list models</button><button class="ghost p-use">Use this</button>${p.key_set ? '<button class="ghost p-del">Delete key</button>' : ""}</div>
       <div class="msg p-out"></div></div>`).join("")}
     <p class="muted">Tokens used this session: ${S.usage.prompt_tokens} in / ${S.usage.completion_tokens} out (${S.usage.calls} calls). The model must support tool/function calling.</p></section>
-  <section><h3>Vision provider (separate from DeepSeek)</h3>
-    <p class="muted">When enabled, screenshots taken by describe_screen are sent to the provider below and may leave this PC. Windows matching the exclusion list are never sent.</p>
-    <label class="inline"><input type="checkbox" id="v-en" ${s.vision.enabled ? "checked" : ""}> Enable</label>
-    <label class="inline"><input type="checkbox" id="v-co" ${s.vision.consent ? "checked" : ""}> I understand screen content is sent to this provider</label>
-    <div class="row"><input id="v-url" placeholder="Base URL (OpenAI-compatible), e.g. https://…/v1" value="${esc(s.vision.base_url)}"><input id="v-model" placeholder="Vision model name" value="${esc(s.vision.model)}"></div>
+  <section><h3>Pictures of the screen</h3>
+    <p class="muted">RAM AI reads the text on your screen on this PC. When that is not enough, it can send a picture of the window it is working in to an AI model that can see. Other apps are blacked out, windows matching the list below are never sent, and every picture is noted in the task.</p>
+    <label class="inline"><input type="checkbox" id="v-main" ${s.vision.main ? "checked" : ""}> Use my main AI for this (${esc((s.llm_providers.find(p => p.active) || {}).label || "")}), with the key it already has</label>
+    <p class="muted" id="v-state">${S.vision_ready ? "Pictures are on." : "Pictures are off" + (S.vision_why ? ": " + esc(S.vision_why) : "") + "."}</p>
+    <label class="inline"><input type="checkbox" id="v-en" ${s.vision.enabled ? "checked" : ""}> Allow pictures</label>
+    <label class="inline"><input type="checkbox" id="v-co" ${s.vision.consent ? "checked" : ""}> I understand these pictures leave this PC and can show what is in that window</label>
+    <div class="row" id="v-own"><input id="v-url" placeholder="Or a separate model: base URL, e.g. https://…/v1" value="${esc(s.vision.base_url)}"><input id="v-model" placeholder="Vision model name" value="${esc(s.vision.model)}"></div>
     <div class="row"><input id="v-key" type="password" placeholder="${s.secrets_set.vision ? "•••••• saved" : "Vision API key"}"><button id="v-save">Save</button><button class="ghost" id="v-test">Test</button></div>
-    <div class="row"><label class="inline"><input type="checkbox" id="v-pause" ${S.screenshot_sharing ? "" : "checked"}> Pause screenshot sharing</label></div>
+    <div class="row"><label class="inline"><input type="checkbox" id="v-pause" ${S.screenshot_sharing ? "" : "checked"}> Pause pictures for now</label></div>
     <label>Excluded apps / window-title words (never captured or controlled), one per line<textarea id="s-ex" rows="3">${esc(s.excluded_apps.join("\n"))}</textarea></label>
     <button id="v-ex">Save exclusions</button><div id="v-out" class="msg"></div></section>
   <section><h3>Web search (Tavily)</h3>
@@ -1230,10 +1271,10 @@ async function renderSettings() {
     <div class="row"><input id="g-name" value="${esc(s.device_name)}"><button id="g-save">Rename this PC</button></div>
     <div class="row"><label class="muted" style="flex:0 0 auto">Voice language</label><select id="g-vlang">${[["en-IN", "English (India)"], ["en-US", "English (US)"], ["en-GB", "English (UK)"], ["hi-IN", "Hindi"], ["te-IN", "Telugu"], ["ta-IN", "Tamil"], ["kn-IN", "Kannada"], ["ml-IN", "Malayalam"], ["mr-IN", "Marathi"], ["bn-IN", "Bengali"], ["gu-IN", "Gujarati"]].map(([v, n]) => `<option value="${v}" ${v === (s.voice_lang || "en-IN") ? "selected" : ""}>${n}</option>`).join("")}</select>
       <span class="muted small" style="flex:0 0 auto">Hold the mic button (or Ctrl+M) while you speak, let go to send</span></div>
-    <p class="muted small">Hands-free: press Hands-free under the task box, or Ctrl+Alt+H in any app, and just talk. Say “stop” to stop the task and “stop listening” to turn it off. Approving by voice: RAM AI reads the action out and you say “confirm” (a plain “yes” is not enough); “no” always works. Pairing, running code and installing stay button-only. Edge turns your speech into text online. Replies use the most natural voice available (see Voice below). Mute it any time with the Mute button or Ctrl+Alt+M: it keeps listening, and shows it is still on.</p>
+    <p class="muted small">Hands-free: press Hands-free under the task box, or Ctrl+Alt+H in any app, and just talk. Say “stop” to stop the task and “stop listening” to turn it off. Approving by voice: RAM AI reads the action out and you say “confirm” (a plain “yes” is not enough); “no” always works. Pairing, running code and installing stay button-only. Edge turns your speech into text online. Replies use the most natural voice available (see Voice below). Two different switches: <b>Mute voice</b> (Ctrl+Alt+M) stops RAM AI from speaking while it keeps listening; <b>Stop listening</b> (Ctrl+Alt+L, or the badge on the screen while a task runs) lets go of the microphone, also for the wake phrase, until you switch it back on.</p>
     <div class="row"><label class="tog"><input type="checkbox" id="g-wake" ${s.wake_word ? "checked" : ""}> Listen for a wake phrase: say it and hands-free voice switches on</label>
       <input id="g-wphrase" value="${esc(s.wake_phrase || "hey ram ai")}" style="max-width:12em" aria-label="Wake phrase"><button class="ghost" id="g-wsave">Save phrase</button>
-      <select id="g-wstrict" aria-label="How easily the wake phrase is accepted"><option value="" ${s.wake_strict ? "" : "selected"}>Wakes easily (recommended)</option><option value="1" ${s.wake_strict ? "selected" : ""}>Only when very clear</option></select></div>
+      <select id="g-wstrict" aria-label="How easily the wake phrase is accepted"><option value="" ${s.wake_strict ? "" : "selected"}>Normal (recommended)</option><option value="1" ${s.wake_strict ? "selected" : ""}>Only when very clear</option></select></div>
     <p class="muted small" id="g-wstat">The wake phrase is recognised by Windows on this PC; nothing is sent anywhere. The microphone stays on in the background while this is switched on (Windows shows the microphone icon).</p><button id="g-wsound" class="ghost" hidden>Restart Windows sound</button>
     <div class="row"><label for="g-vpause">Hands-free waits</label><select id="g-vpause">${[[1.5, "1.5 seconds"], [2, "2 seconds (recommended)"], [2.5, "2.5 seconds"], [3, "3 seconds"], [4, "4 seconds"]].map(([v, n]) => `<option value="${v}" ${Number(s.voice_pause || 2) === v ? "selected" : ""}>${n}</option>`).join("")}</select>
       <span class="muted small" style="flex:0 0 auto">of silence before your sentence counts as finished (twice as long after “and”, “um”)</span></div>
@@ -1249,6 +1290,7 @@ async function renderSettings() {
       <option value="side" ${s.dock_while_working !== false && s.work_view === "side" ? "selected" : ""}>RAM AI on the right edge, the apps it works in on the left</option>
       <option value="off" ${s.dock_while_working === false ? "selected" : ""}>Leave the RAM AI window as it is</option></select></div>
     <div class="row"><label class="tog"><input type="checkbox" id="g-show" ${s.show_work !== false ? "checked" : ""}> Show every step on the screen: the mouse opens the app, Outlook shows the search and each mail (off = in the background, faster)</label></div>
+    <div class="row"><label class="tog"><input type="checkbox" id="g-typed" ${s.type_on_screen !== false ? "checked" : ""}> Type what RAM AI wants to tell me on the screen, over the app it is working in: what it is doing, questions, and the result</label></div>
     <div class="row"><label class="tog"><input type="checkbox" id="g-route" ${s.tool_routing !== false ? "checked" : ""}> Send the AI only the tools each task needs (faster and cheaper). Turn off to send all tools every time</label></div>
     <div class="row"><label class="tog"><input type="checkbox" id="g-routine" ${s.auto_routine !== false ? "checked" : ""}> Don't ask for routine steps: commands that only look (date, running programs, memory, which files exist) and opening a document from your folders. Changing, deleting, sending and reading inside files still ask</label></div>
     <div class="row"><label class="tog"><input type="checkbox" id="g-upd" ${s.update_check !== false ? "checked" : ""}> Tell me when a new version of RAM AI is available</label><button class="ghost" id="g-updnow">Check now</button></div>
@@ -1279,10 +1321,10 @@ async function renderSettings() {
     if (q(".p-del")) q(".p-del").onclick = guard(async () => { await api("/secrets/" + secretOf[pid], "DELETE"); renderSettings(); loadModelSwitch(); });
   });
   $("#v-save").onclick = guard(async () => {
-    await api("/settings", "POST", { vision: { enabled: $("#v-en").checked, consent: $("#v-co").checked, base_url: $("#v-url").value, model: $("#v-model").value } });
+    await api("/settings", "POST", { vision: { enabled: $("#v-en").checked, consent: $("#v-co").checked, base_url: $("#v-url").value, model: $("#v-model").value, main: $("#v-main").checked ? (s.llm_providers.find(p => p.active) || {}).id || "" : "" } });
     if ($("#v-key").value) await api("/secrets/vision", "POST", { value: $("#v-key").value }); toast("Saved"); renderSettings();
   });
-  $("#v-test").onclick = guard(async () => { const r = await api("/vision/test", "POST"); out("#v-out", r.ok, r.ok ? "Vision OK: " + r.reply : r.error); });
+  $("#v-test").onclick = guard(async () => { const r = await api("/vision/test", "POST"); out("#v-out", r.ok, r.ok ? "Pictures work. It saw: " + r.reply : r.error); });
   $("#v-pause").onchange = guard(async () => api("/screenshot_sharing", "POST", { enabled: !$("#v-pause").checked }));
   $("#v-ex").onclick = guard(async () => { await api("/settings", "POST", { excluded_apps: $("#s-ex").value.split("\n").map(x => x.trim()).filter(Boolean) }); toast("Saved"); });
   $("#tv-save").onclick = guard(async () => { const v = $("#tv-key").value.trim(); if (!v) { out("#tv-out", false, "Paste the key first."); return; } await api("/secrets/tavily", "POST", { value: v }); $("#tv-key").value = ""; out("#tv-out", true, "Saved. Testing…"); const r = await api("/web/test", "POST"); out("#tv-out", r.ok, r.ok ? `Tavily works: ${r.results} live results (e.g. “${r.first}”).` : r.error); });
@@ -1340,9 +1382,10 @@ async function renderSettings() {
     try { speechSynthesis.speak(u); } catch { }
   };
   $("#g-show").onchange = guard(async () => { await api("/settings", "POST", { show_work: $("#g-show").checked }); toast("Saved. It applies from the next task."); });
+  $("#g-typed").onchange = guard(async () => { await api("/settings", "POST", { type_on_screen: $("#g-typed").checked }); toast("Saved."); });
   $("#g-dock").onchange = guard(async () => { const v = $("#g-dock").value; await api("/settings", "POST", v === "off" ? { dock_while_working: false } : { dock_while_working: true, work_view: v }); toast("Saved. It applies from the next task."); });
   $("#g-vlang").onchange = guard(async () => { await api("/settings", "POST", { voice_lang: $("#g-vlang").value }); S.settings.voice_lang = $("#g-vlang").value; toast("Voice language saved"); });
-  const wakeStat = () => api("/voice/wake").then(w => { $("#g-wsound").hidden = !w.stuck; $("#g-wstat").textContent = !w.enabled ? "Off. When on, the phrase is recognised by Windows on this PC and nothing is sent anywhere; the microphone stays on in the background (Windows shows its icon)."
+  const wakeStat = () => api("/voice/wake").then(w => { $("#g-wsound").hidden = !w.stuck; $("#g-wstat").textContent = w.enabled && w.mic_off ? "You told RAM AI to stop listening, so the wake phrase is off too. Press “Listen again” or Ctrl+Alt+L." : !w.enabled ? "Off. When on, the phrase is recognised by Windows on this PC and nothing is sent anywhere; the microphone stays on in the background (Windows shows its icon)."
     : w.error ? "Wake phrase not working: " + w.error : w.paused_for_hands_free ? "Hands-free is on now; the wake phrase is listened for again when it turns off." : w.listening ? `Listening. Say “${w.phrase}”${w.name ? ` or just “${w.name}”` : ""}. ` + wakeHeard(w) : "Starting…"; }).catch(() => { });
   $("#g-wsound").onclick = guard(async () => { const r = await api("/voice/restart_sound", "POST", {}); toast(r.started ? "Windows is restarting its sound service. Listening starts again by itself." : "Nothing was changed: Windows did not get your permission.", 7000); });
   wakeStat(); clearInterval(wakeTimer);

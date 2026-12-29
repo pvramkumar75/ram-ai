@@ -87,7 +87,7 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
                 "usage": app.deepseek.usage, "llm_provider": app.settings.get("llm_provider"),
                 "llm": {"provider": app.deepseek.provider(), "label": app.deepseek.label(), "model": app.deepseek.model()}, "outlook": {"account": app.outlook.account() if app.settings.get("ms_client_id") else None,
                                                          **app.outlook.login_state},
-                "vision_ready": app.vision.ready()[0], "screenshot_sharing": app.screenshot_sharing, "dock": app.dock.status(),
+                "vision_ready": app.vision.ready()[0], "vision_why": app.vision.ready()[1], "screenshot_sharing": app.screenshot_sharing, "dock": app.dock.status(),
                 "tools": app.registry.names()}
 
     @api.post("/api/handover")
@@ -262,22 +262,27 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
         # the app window sends allow_phrase=false: there, only the permission menu can lift limits, never words in the text
         grants = {"pre_approve": bool(body.get("pre_approve")), "full_access": bool(body.get("full_access")),
                   "allow_grant": bool(body.get("allow_phrase", True))}
+        after = str(body.get("after") or "")[:40] or None      # the request this one follows: same chat, so RAM AI remembers it
         peer_id = body.get("device_id")
         if peer_id and peer_id != app.settings.get("device_id"):
             peer = next((p for p in app.settings.get("peers", []) if p["id"] == peer_id), None)
             if not peer:
                 raise HTTPException(404, "Unknown device")
             try:
-                r = await peer_call(app, peer, "submit_task", {"instruction": ins, **grants})
+                r = await peer_call(app, peer, "submit_task", {"instruction": ins, **grants, **({"after": after} if after else {})})
             except PolicyError as e:
                 err(e, 502)
             app.db.audit(r["task_id"], peer["name"], "task_dispatched_remote", None, {"instruction": ins})
             return {"task_id": r["task_id"], "device": peer["name"], "remote": True}
-        return {"task_id": app.orchestrator.create(ins, **grants), "device": app.device_name}
+        return {"task_id": app.orchestrator.create(ins, **grants, after=after), "device": app.device_name}
 
     @api.get("/api/tasks")
-    async def tasks():
-        return app.db.query("SELECT id,instruction,device,state,result,error,created,updated FROM tasks ORDER BY created DESC LIMIT 50")
+    async def tasks(thread: str | None = None):
+        cols = ("SELECT id,instruction,device,state,result,error,created,updated,COALESCE(thread,id) AS thread,"
+                "(SELECT f.instruction FROM tasks f WHERE f.id=tasks.thread) AS chat FROM tasks ")      # chat = its first request
+        if thread:
+            return app.db.query(cols + "WHERE thread=? OR id=? ORDER BY created DESC LIMIT 50", (thread, thread))
+        return app.db.query(cols + "ORDER BY created DESC LIMIT 50")
 
     @api.get("/api/tasks/{tid}")
     async def task(tid: str):
@@ -290,7 +295,7 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
 
     @api.get("/api/tasks/{tid}/events")
     async def task_events(tid: str, after: int = 0):
-        t = app.db.one("SELECT id,instruction,device,state,plan,result,error,created,updated FROM tasks WHERE id=?", (tid,))
+        t = app.db.one("SELECT id,instruction,device,state,plan,result,error,created,updated,COALESCE(thread,id) AS thread FROM tasks WHERE id=?", (tid,))
         if not t:
             raise HTTPException(404)
         t["plan"] = json.loads(t["plan"]) if t.get("plan") else []
@@ -320,7 +325,15 @@ def create_api(app: App, token: str | None = None, port: int = 8765) -> FastAPI:
     async def voice_handsfree(body: dict = Body(...)):
         """The window tells us when hands-free voice is on, so the wake-word listener leaves the microphone to it."""
         app.wake.set_hands_free(bool(body.get("on")))
+        if body.get("unused"):       # the wake phrase switched voice on, but no request followed: most likely a mistake
+            app.db.audit(None, app.device_name, "voice_woke_unused", None, {})
         return app.wake.status()
+
+    @api.post("/api/voice/mic")
+    async def voice_mic(body: dict = Body(...)):
+        """Stop listening / listen again (the button; Ctrl+Alt+L and the badge do the same)."""
+        app.set_mic_off(bool(body.get("off")))
+        return app.voice_state()
 
     @api.get("/api/voice/state")
     async def voice_state():

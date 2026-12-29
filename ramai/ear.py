@@ -177,11 +177,12 @@ class Phrases:
     """Windows' own recogniser, run inside this process on one short stretch of sound at a time (about 50 ms each). It only knows
     the phrases it is given; everything else comes back as nothing."""
 
-    def __init__(self, phrases: list[str], others: list[str]):
+    def __init__(self, phrases: list[str], others: list[str], sounds: dict[str, list[str]] | None = None):
+        """sounds: other ways a word of the phrases is said (in Windows' phonemes for US English)."""
         import pythoncom
         import win32com.client as w
 
-        self.phrases, self.others, self.rebuilt = phrases, others, 0
+        self.phrases, self.others, self.sounds, self.rebuilt = phrases, others, sounds or {}, 0
 
         pythoncom.CoInitialize()
         self.pump, self.w = pythoncom.PumpWaitingMessages, w
@@ -215,6 +216,15 @@ class Phrases:
         for p in dict.fromkeys(phrases):
             rule.InitialState.AddWordTransition(None, p)
             rule.InitialState.AddWordTransition(more, p)
+            before, _, last = p.rpartition(" ")
+            if last in self.sounds:
+                at = rule.InitialState
+                if before:
+                    at = rule.AddState()
+                    rule.InitialState.AddWordTransition(at, before)
+                for s in self.sounds[last]:
+                    for then in (None, more):
+                        at.AddWordTransition(then, f"/{last}/{last}/{s};", "", 1)       # 1: a word with its pronunciation
         for p in dict.fromkeys(others):
             rule.InitialState.AddWordTransition(None, p)
             rule.InitialState.AddWordTransition(more, p)
@@ -238,7 +248,7 @@ class Phrases:
             return self._hear(pcm, limit)
         except Exception:
             rebuilt = self.rebuilt + 1
-            self.__init__(self.phrases, self.others)
+            self.__init__(self.phrases, self.others, self.sounds)
             self.rebuilt = rebuilt
             return self._hear(pcm, limit)
 

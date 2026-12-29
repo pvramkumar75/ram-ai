@@ -203,7 +203,7 @@ def build_remote_app(app) -> FastAPI:
             if not ins:
                 raise HTTPException(400, "instruction required")
             tid = on_main(app, lambda: app.orchestrator.create(ins, app.device_name, bool(p.get("pre_approve")), allow_grant=bool(p.get("allow_grant", True)),
-                                                                  full_access=bool(p.get("full_access"))))
+                                                                  full_access=bool(p.get("full_access")), after=str(p.get("after") or "")[:40] or None))
             db.audit(tid, app.device_name, "task_from_peer", None, {"peer": peer["name"]})
             return {"task_id": tid}
         if m == "cancel_task":

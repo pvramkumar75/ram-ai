@@ -102,7 +102,7 @@ def test_picture_is_see_through_and_premultiplied():
 
 def test_drawing_trouble_never_stops_a_task(monkeypatch):
     p = Pointer()
-    monkeypatch.setattr(p, "_window", lambda: 1 / 0)
+    monkeypatch.setattr(ptr, "overlay", lambda *a: 1 / 0)
     t0 = time.monotonic()
     p.glide(5, 5, "x")
     p.tap()

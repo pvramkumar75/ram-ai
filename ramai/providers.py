@@ -65,6 +65,7 @@ PROVIDERS: dict[str, dict] = {
 SARVAM_MODELS = ["deepseekv4.1-flash-1017", "deepseekv4.1-flash-1017-interactive", "glm5.3", "glm5.3-flash", "gemma4",
                  "deepseekv4-pro", "kimi-k3.1-pro", "qwen38-27b", "sarvam-105b", "sarvam-105b-conversations"]
 SARVAM_NO_TOOLS = {"sarvam-105b", "sarvam-105b-conversations"}
+SARVAM_SEES = {"deepseekv4.1-flash-1017", "deepseekv4.1-flash-1017-interactive", "glm5.3-flash", "gemma4", "qwen38-27b"}   # tried with a picture, 23 Dec 2026
 LLM_SECRETS = {p["secret"] for p in PROVIDERS.values()}
 
 
@@ -223,10 +224,35 @@ DeepSeek = LLM  # backwards-compatible name
 
 
 class Vision:
-    """OpenAI-compatible image chat endpoint. Independent of DeepSeek; user supplies base URL/model/key."""
+    """The model that looks at pictures: the main AI (when the user allowed that provider to see them), or a separate
+    OpenAI-compatible endpoint with its own base URL, model and key."""
 
-    def __init__(self, settings: Settings, secrets: SecretStore):
-        self.settings, self.secrets = settings, secrets
+    def __init__(self, settings: Settings, secrets: SecretStore, llm: "LLM | None" = None):
+        self.settings, self.secrets, self.llm = settings, secrets, llm
+
+    def _main(self) -> str:
+        """'' when pictures may go to the main AI and it can see them, else why not. The permission is for ONE provider:
+        after switching to another one, pictures stay on the PC until the user allows that one too."""
+        pid, llm = self.settings.get("vision").get("main"), self.llm
+        if not pid or llm is None:
+            return "Vision provider is not fully configured (base URL, model, API key)"
+        if llm.provider() != pid:
+            return f"Pictures were allowed for {llm.label(pid)}, but {llm.label()} is in use now. Allow it in Settings to use pictures"
+        if not llm.ready():
+            return f"{llm.label()} is not set up yet"
+        if PROVIDERS[pid].get("auth") == "sarvam" and llm.model() not in SARVAM_SEES:
+            return f"The model {llm.model()} cannot see pictures"
+        return ""
+
+    def _target(self) -> tuple[str, dict, str]:
+        v = self.settings.get("vision")
+        if not v.get("main"):
+            return v["base_url"].rstrip("/"), {"Authorization": f"Bearer {self.secrets.get('vision')}"}, v["model"]
+        return self.llm._base(), self.llm.headers(), self.llm.model()
+
+    def label(self) -> str:
+        v = self.settings.get("vision")
+        return self.llm.label() if v.get("main") and self.llm else f"your picture model ({v.get('model') or 'not set'})"
 
     def ready(self) -> tuple[bool, str]:
         v = self.settings.get("vision")
@@ -234,48 +260,41 @@ class Vision:
             return False, "Vision provider is disabled in Settings"
         if not v.get("consent"):
             return False, "You have not consented to sending screenshots to the vision provider"
+        if v.get("main"):
+            why = self._main()
+            return not why, why
         if not (v.get("base_url") and v.get("model") and self.secrets.has("vision")):
             return False, "Vision provider is not fully configured (base URL, model, API key)"
         return True, ""
 
-    @staticmethod
-    def encode(png_bytes: bytes, max_side: int = 1568) -> str:
-        from PIL import Image
-
-        im = Image.open(io.BytesIO(png_bytes)).convert("RGB")
-        im.thumbnail((max_side, max_side))
-        buf = io.BytesIO()
-        im.save(buf, "JPEG", quality=80)
-        return base64.b64encode(buf.getvalue()).decode()
-
-    async def describe(self, png_bytes: bytes, question: str) -> str:
+    async def ask(self, jpegs: list[bytes], text: str, seconds: float = 45) -> str:
+        """One question about one or more pictures (JPEG), in order."""
         ok, why = self.ready()
         if not ok:
             raise ProviderError(why)
-        v = self.settings.get("vision")
-        b64 = self.encode(png_bytes)
-        payload = {
-            "model": v["model"],
-            "max_tokens": 1200,
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": "Describe this Windows screenshot for an automation agent. List visible windows, "
-                 "buttons, fields and their approximate pixel positions (x,y of centre in the image as shown, original "
-                 "scale if known). Report text exactly. " + question},
-                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-            ]}],
-        }
-        async with httpx.AsyncClient(timeout=httpx.Timeout(90, connect=15)) as c:
-            data = await _post_with_retry(c, v["base_url"].rstrip("/") + "/chat/completions",
-                                          {"Authorization": f"Bearer {self.secrets.get('vision')}"}, payload)
+        url, headers, model = self._target()
+        content = [{"type": "text", "text": text}] + [
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(j).decode()}} for j in jpegs]
+        async with httpx.AsyncClient(timeout=httpx.Timeout(seconds, connect=15)) as c:
+            data = await _post_with_retry(c, url + "/chat/completions", headers,
+                                          {"model": model, "max_tokens": 6000, "messages": [{"role": "user", "content": content}]}, retries=1)   # the limit includes its thinking
+        u = data.get("usage") or {}
+        if self.llm is not None and self.settings.get("vision").get("main"):
+            self.llm.usage["prompt_tokens"] += u.get("prompt_tokens", 0)
+            self.llm.usage["completion_tokens"] += u.get("completion_tokens", 0)
+            self.llm.usage["calls"] += 1
         try:
-            return data["choices"][0]["message"]["content"]
+            answer = str(data["choices"][0]["message"]["content"] or "").strip()
         except (KeyError, IndexError):
             raise ProviderError("Unexpected vision response")
+        if not answer:
+            raise ProviderError("The picture model gave no answer this time")
+        return answer
 
     async def test(self) -> dict:
         from PIL import Image
 
         buf = io.BytesIO()
-        Image.new("RGB", (64, 64), (200, 30, 30)).save(buf, "PNG")
-        text = await self.describe(buf.getvalue(), "What colour is this image?")
+        Image.new("RGB", (64, 64), (200, 30, 30)).save(buf, "JPEG")
+        text = await self.ask([buf.getvalue()], "What colour is this image? One word.")
         return {"ok": True, "reply": text[:200]}

@@ -110,9 +110,64 @@ def unpark_mouse(min_idle: float = 2.0) -> bool:
     return True
 
 
+def window_at(x: int, y: int) -> int:
+    """The top-level window a click at (x, y) would reach (click-through overlays do not count); 0 if unknown."""
+    try:
+        w = ctypes.WinDLL("user32")
+        w.WindowFromPoint.argtypes, w.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
+        w.GetAncestor.argtypes, w.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
+        h = w.WindowFromPoint(wintypes.POINT(int(x), int(y)))
+        return int(w.GetAncestor(h, 2) or 0) if h else 0
+    except Exception:
+        return 0
+
+
+def title_of(h: int) -> str:
+    """A window's title, or its class name when it has none (for telling the user which window is in the way)."""
+    try:
+        w = ctypes.WinDLL("user32")
+        w.GetWindowTextW.argtypes = w.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        b = ctypes.create_unicode_buffer(200)
+        return (b.value if h and w.GetWindowTextW(h, b, 200) else (b.value if h and w.GetClassNameW(h, b, 200) else "")).strip()
+    except Exception:
+        return ""
+
+
+FLYOUTS = {"searchhost.exe", "searchapp.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe", "shellhost.exe"}
+
+
+def _exe(h) -> str:
+    """The program file name behind a window, in small letters."""
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype, k.CloseHandle.argtypes = wintypes.HANDLE, [wintypes.HANDLE]
+    k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    p = k.OpenProcess(0x1000, False, _pid(h))
+    if not p:
+        return ""
+    try:
+        b, n = ctypes.create_unicode_buffer(600), wintypes.DWORD(600)
+        return b.value.rsplit("\\", 1)[-1].lower() if k.QueryFullProcessImageNameW(p, 0, b, ctypes.byref(n)) else ""
+    finally:
+        k.CloseHandle(p)
+
+
+def close_flyout(min_idle: float = 1.5) -> bool:
+    """Windows' own panels (Search, Start, Quick settings, notifications) hold the keyboard and cannot be minimised: close the
+    one in front with Esc, unless the user is using it right now."""
+    fg = u32.GetForegroundWindow()
+    if not fg or _exe(fg) not in FLYOUTS or idle_seconds() < min_idle or u32.GetForegroundWindow() != fg:
+        return False
+    u32.keybd_event(0x1B, 0, 0, 0)
+    u32.keybd_event(0x1B, 0, 2, 0)
+    time.sleep(0.35)
+    return u32.GetForegroundWindow() != fg
+
+
 def free_foreground(target: int, min_idle: float = 3.0) -> int | None:
     """Another window is holding the keyboard and will not give it up: minimise it, but only if the user is not using the
     PC right now. Returns the window that was moved."""
+    if u32.GetForegroundWindow() != target and close_flyout():
+        return None
     fg = u32.GetForegroundWindow()
     if not fg or fg == target or _class(fg) in SHELL_CLASSES or idle_seconds() < min_idle:
         return None

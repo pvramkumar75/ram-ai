@@ -19,7 +19,7 @@ from .tools.base import Args, Tool
 
 # always sent: planning, asking, memory, looking at the screen (never acting on it), small calculators, skills lookup
 CORE = {"set_plan", "ask_user", "need_tools", "remember", "recall", "forget", "list_approved_folders", "calculate", "weighted_average",
-        "list_skills", "load_skill", "screenshot", "describe_screen", "screen_info", "list_windows", "wait"}
+        "list_skills", "load_skill", "earlier_task", "screenshot", "describe_screen", "screen_info", "list_windows", "wait"}
 
 GROUPS: dict[str, tuple[str, set[str]]] = {
     "mail": ("Outlook: list, search, read, download attachments, draft and send email",

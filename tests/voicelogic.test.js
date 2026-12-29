@@ -121,3 +121,10 @@ test("real commands and questions still are", () => {
     "Latest follow up report."]) assert.equal(V.isRequest(s), true, s);
   assert.equal(V.isRequest("no the other one", true), true);                    // correcting a running task
 });
+
+test("short words that carry on the chat are heard right after an answer", () => {
+  for (const s of ["Continue.", "carry on", "Try again", "please try that again", "the other one", "No, the second one", "and the price", "and for the red one", "I mean in Chrome", "once more"])
+    assert.equal(V.isFollowUp(s), true, s);
+  for (const s of ["and yeah yeah", "he told me about the other one yesterday", "the one with the green lid is nice", "again he said no", "so that I can see it", ""])
+    assert.equal(V.isFollowUp(s), false, s);
+});

@@ -160,8 +160,7 @@ class ScreenshotArgs(Args):
 
 
 class DescribeArgs(Args):
-    question: str = Field("Describe the screen and list actionable controls.", max_length=500)
-    monitor: int = Field(1, ge=0, le=8)
+    question: str = Field("What is on the screen, is anything in the way, and which controls are needed next?", max_length=500)
 
 
 class MoveArgs(Args):
@@ -229,23 +228,14 @@ def t_screenshot(a: ScreenshotArgs, ctx):
     f.write_bytes(png)
     for old in sorted(d.glob("shot_*.png"))[:-15]:
         old.unlink(missing_ok=True)
-    return {"saved": str(f), **info, "foreground_window": foreground_title(), "note": "Use describe_screen for a visual description."}
+    return {"saved": str(f), **info, "foreground_window": foreground_title(),
+            **({"note": "describe_screen(question) looks at the picture itself."} if app.vision.ready()[0] else {})}
 
 
 async def t_describe(a: DescribeArgs, ctx):
-    ex = is_excluded(ctx.app)
-    if ex:
-        raise PolicyError(f"Foreground window matches excluded app '{ex}'; screenshot not shared")
-    ok, why = ctx.app.vision.ready()
-    if not ok:
-        raise PolicyError(why)
-    if not ctx.app.screenshot_sharing:
-        raise PolicyError("Screenshot sharing is paused by the user")
-    png, info = grab(a.monitor)
-    ctx.app.screen_state = {**info, "time": time.time()}
-    ctx.app.last_screenshot = png
-    text = await ctx.app.vision.describe(png, a.question)
-    return {"width": info["width"], "height": info["height"], "description": text}
+    from .. import sight
+
+    return await sight.see(ctx, a.question)
 
 
 def _abs(ctx, x, y, monitor):
@@ -445,7 +435,7 @@ def t_ui_click(a: UiClickArgs, ctx):
 def register(reg: Registry) -> None:
     R = Risk
     reg.register(Tool("screenshot", "Capture the screen. Required before coordinate-based actions.", ScreenshotArgs, t_screenshot, R.READ, 20))
-    reg.register(Tool("describe_screen", "Ask the vision provider to describe the current screen (sends a screenshot to the configured vision provider).", DescribeArgs, t_describe, R.READ, 100, untrusted=True,
+    reg.register(Tool("describe_screen", "SEE the window you work in as a picture and ask about it: where a button, icon or chat is, what is in the way, why nothing happened, whether a chart or page looks right. Returns what is there and points for click(x, y). Use it when the screen text does not show what you need.", DescribeArgs, t_describe, R.READ, 100, untrusted=True,
                       available=lambda app: app.vision.ready()[0]))   # hidden while the vision provider is switched off
     reg.register(Tool("screen_info", "List monitors and their sizes.", NoArgs, t_screen_info, R.READ, 10))
     reg.register(Tool("list_windows", "List visible window titles and the foreground window.", NoArgs, t_windows, R.READ, 10, untrusted=True))
