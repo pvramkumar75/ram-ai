@@ -451,8 +451,7 @@ function renderApprovals(list, remote) {
       <button class="ghost" data-d="reject">${a.kind === "question" ? "Skip" : "Don’t do it"}</button>
       ${canAll ? '<button class="ghost" data-d="approve" data-s="task">Approve all for this task</button>' : ""}</div>
       ${canChange ? '<div class="row change"><input class="chg" aria-label="What should change" placeholder="Change something first, e.g. copy the stores team"><button class="ghost" data-d="reject" data-s="change">Ask for this change</button></div>' : ""}`;
-    const host = document.querySelector(`#task-${CSS.escape(a.task_id || "")} .aps`) || $("#ap-misc");
-    host.appendChild(el);
+    $("#ap-dock").appendChild(el);       // its own place above the task box: never scrolled away or squeezed out
     el.querySelector(".chg")?.addEventListener("keydown", e => { if (e.key === "Enter") el.querySelector('[data-s="change"]').click(); });
     el.querySelector(".ans")?.addEventListener("keydown", e => { if (e.key === "Enter") el.querySelector('[data-d="approve"]').click(); });
     el.querySelectorAll("button").forEach(b => b.onclick = async () => {
@@ -468,7 +467,7 @@ function renderApprovals(list, remote) {
     });
     el.querySelector(".ans")?.focus();
   }
-  if (list.length) scrollDown();
+  if (list.length) { closeRecent(); scrollDown(); }
   if (!remote) { hfApprovals(list); renderMiniAp(list); }
 }
 
@@ -558,9 +557,11 @@ function wireAnswer(root) {
 let peek = false, panel = false;       // the computer panel ("Live view") is hidden until you open it
 try { panel = localStorage.getItem("ramai-panel") === "on"; } catch { }
 let recentOpen = false;                // so is the list of recent tasks
-try { recentOpen = localStorage.getItem("ramai-recent") === "on"; } catch { }
 function syncRecent() { $("#recent-wrap").classList.toggle("open", recentOpen); $("#recentbtn").setAttribute("aria-expanded", String(recentOpen)); $("#recent").hidden = !recentOpen; }
-$("#recentbtn").onclick = () => { recentOpen = !recentOpen; try { localStorage.setItem("ramai-recent", recentOpen ? "on" : "off"); } catch { } syncRecent(); };
+$("#recentbtn").onclick = () => { recentOpen = !recentOpen; syncRecent(); };       // a menu over the chat: closes when you pick a chat or click elsewhere
+const closeRecent = () => { if (recentOpen) { recentOpen = false; syncRecent(); } };
+document.addEventListener("pointerdown", e => { if (!e.target.closest("#recent, #recentbtn")) closeRecent(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeRecent(); });
 syncRecent();
 function syncWork() {
   const act = activeTasks(), busy = act.length > 0, t = act[act.length - 1], held = $("#takectl").classList.contains("on");
@@ -595,7 +596,7 @@ async function loadRecentList(list) {
   $("#recent").innerHTML = list.map(t => { const more = size[t.thread] > 1 ? ` · ${size[t.thread]} requests` : ""; t = { ...t, instruction: t.chat || t.instruction }; const n = t.state === "Completed" ? checks(t.result) : 0, s = STATE_TXT[t.state] || "Working";
     return `<button type="button" class="rec ${n || ["Incomplete", "Awaiting approval"].includes(t.state) ? "warn" : ""}" data-id="${esc(t.thread)}" title="${esc(short(t.instruction, 300))}"><span class="rt">${esc(short(t.instruction.replace(/\s+/g, " "), 60))}</span><span class="rs">${s}${more}${n ? `, ${n} to check` : ""}</span></button>`; }).join("") || '<p class="rs none">Your tasks will be listed here.</p>';
   const attn = $("#recent").querySelectorAll(".rec.warn").length; $("#recent-n").hidden = !attn; $("#recent-n").textContent = attn; $("#recentbtn").title = "Show or hide your recent tasks" + (attn ? ` (${attn} to check)` : "");
-  $("#recent").querySelectorAll(".rec").forEach(b => b.onclick = () => openChat(b.dataset.id));
+  $("#recent").querySelectorAll(".rec").forEach(b => b.onclick = () => { closeRecent(); openChat(b.dataset.id); });
 }
 
 // ---------------------------------------------------------------- one task, one chat
@@ -1162,6 +1163,10 @@ async function screenLoop() {
             title = decodeURIComponent(r.headers.get("X-Window") || ""); ctl = r.headers.get("X-Control") === "1";
           }
         }
+        if (blobUrl && !rd && title === "RAM AI" && $("#view-mode").value === "agent") {      // only RAM AI itself is in front: nothing to watch yet
+          URL.revokeObjectURL(blobUrl); blobUrl = null; $("#screen").classList.add("hidden"); $("#cursor").classList.add("hidden");
+          $("#screen-empty").textContent = "The app will show here when RAM AI starts working in it."; $("#win-chip").textContent = "Live view"; $("#win-chip").title = "";
+        }
         if (blobUrl) {
           const img = $("#screen"); img.classList.remove("hidden"); $("#screen-empty").textContent = "";
           await new Promise(res => { img.onload = res; img.onerror = res; img.src = blobUrl; });
@@ -1429,8 +1434,8 @@ setInterval(() => { for (const t of activeTasks()) renderTask(t); syncWork(); },
 // ---------------------------------------------------------------- light / dark colours (remembered on this PC)
 (function themeChooser() {
   const sel = $("#theme"); if (!sel) return;
-  let pref = "auto";
-  try { pref = localStorage.getItem("ramai-theme") || "auto"; } catch { }
+  let pref = "dark";
+  try { pref = localStorage.getItem("ramai-theme") || "dark"; } catch { }
   const apply = t => { if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; };
   sel.value = ["auto", "light", "dark"].includes(pref) ? pref : "auto";
   apply(sel.value);
